@@ -98,6 +98,6 @@ test('dev proxy forwards x-album-unlock; admins get a locked page, never the key
   const dev = await readFile(new URL('../scripts/dev-server.mjs', import.meta.url), 'utf8');
   assert.match(dev, /"content-length", "x-album-unlock"/);
   const app = await readFile(new URL('../photo-bucket/app.js', import.meta.url), 'utf8');
-  assert.match(app, /if \(bucket\.locked && bucket\.canAdmin\) \{ showAdminLocked\(\); return; \}/);
+  assert.match(app, /if \(bucket\.locked && !bucket\.canUnlock\) \{ showAdminLocked\(\); return; \}/);
   assert.match(app, /adapter\?\.clearPhotoCache\?\.\(\)/);
 });

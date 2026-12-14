@@ -125,12 +125,14 @@ export const thumbnailKey = (bucketId, photo) => `${bucketId}:${photo.id}:${phot
 async function thumbnailFor(token, bucketId, photo, owner) {
   const key = thumbnailKey(bucketId, photo);
   if (thumbnails.has(key)) return thumbnails.get(key);
+  const generation = cacheGeneration;
   const blob = await blobFor(token, bucketId, photo.id, 'thumb', owner);
-  thumbnails.set(key, blob);
+  if (generation === cacheGeneration) thumbnails.set(key, blob); // a photo that arrives after a re-lock is not cached
   return blob;
 }
 // Dropped when the album re-locks so no thumbnail outlives the unlock.
-export const clearPhotoCache = () => thumbnails.clear();
+let cacheGeneration = 0;
+export const clearPhotoCache = () => { cacheGeneration += 1; thumbnails.clear(); };
 const PAGE_SIZE = 100;
 const pageOf = (api, bucketId, cursor, order = 'newest') => api('GET', `/b/${validId(bucketId)}/photos`, { query: { limit: PAGE_SIZE, order: order === 'oldest' ? 'oldest' : 'newest', ...(cursor ? { cursor } : {}) } }).then(r => Array.isArray(r) ? { items: r, nextCursor: null } : { items: r.items || [], nextCursor: r.nextCursor || null, ...(Number.isInteger(r.total) ? { total: r.total } : {}) });
 const allOf = (api, bucketId, contributor) => allPages(cursor => api('GET', `/b/${validId(bucketId)}/photos`, { query: { limit: 200, ...(contributor ? { contributor } : {}), ...cursor } }));

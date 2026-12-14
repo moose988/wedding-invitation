@@ -57,8 +57,8 @@ async function boot() {
       adapter = guardLock(await createOwnerAdapter(user)); const id = new URLSearchParams(location.search).get('bucket');
       bucket = await adapter.get(validId(id));
       // A locked album shows the passcode screen instead of the gallery until the owner enters the code.
-      // Platform admins can never unlock (the server answers 403 OWNER_ONLY), so they get a calm explanation, never the keypad.
-      if (bucket.locked && bucket.canAdmin) { showAdminLocked(); return; }
+      // Only a listed owner who is not an admin can unlock (`canUnlock`; others get 403 OWNER_ONLY), so everyone else gets a calm explanation, never the keypad.
+      if (bucket.locked && !bucket.canUnlock) { showAdminLocked(); return; }
       if (bucket.locked && adapter.hasUnlock && !adapter.hasUnlock(bucket.id)) { await requestUnlock(bucket.lockedOutUntil); bucket = await adapter.get(bucket.id); }
     } else {
       const info = readGuestUrl(location.href); adapter = await createGuestAdapter(info); bucket = await adapter.open(info);
@@ -89,7 +89,7 @@ async function boot() {
 // Album code (online owner page). Any photo call answered 423 ALBUM_LOCKED clears the gallery and shows the passcode screen.
 let lockPromise = null;
 function requestUnlock(lockedOutUntil) {
-  lockPromise ||= showPasscode({ unlock: code => adapter.unlock(bucket.id, code), lockedOutUntil }).finally(() => { lockPromise = null; });
+  lockPromise ||= (async () => showPasscode({ unlock: code => adapter.unlock(bucket.id, code), lockedOutUntil: await lockedOutUntil }))().finally(() => { lockPromise = null; });
   return lockPromise;
 }
 const PHOTO_CALLS = ['photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
@@ -108,13 +108,10 @@ function guardLock(base) {
       }
       catch (error) {
         if (error?.code !== 'ALBUM_LOCKED' || error.stale) throw error;
-        if (bucket?.canAdmin) { showAdminLocked(); throw error; }
+        if (!bucket?.canUnlock) { showAdminLocked(); throw error; }
         hideGalleryForLock();
-        if (!lockPromise) {
-          // One bucket read (no loop) so a running lockout shows its countdown at once.
-          let current = null; try { current = await base.get(bucket.id); } catch { /* the keypad still works without the countdown; the server answers 429 itself */ }
-          if (!lockPromise) void requestUnlock(current?.lockedOutUntil).then(() => { gallerySignature = ''; return refreshGallery(); });
-        }
+        // lockPromise is set synchronously, so concurrent 423s cause one bucket read (no loop) and one keypad.
+        if (!lockPromise) void requestUnlock(base.get(bucket.id).then(current => current?.lockedOutUntil, () => 0 /* keypad works without the countdown; the server answers 429 itself */)).then(() => { gallerySignature = ''; return refreshGallery(); });
         throw error;
       }
     };
@@ -366,7 +363,7 @@ function bindCommon() {
     catch (error) { $('#deleteError').textContent = friendlyError(error); return false; } finally { cancelDelete.disabled = false; }
   });
   // Native <dialog> supplies modal focus containment, Escape and focus return.
-  window.addEventListener('focus', run(async () => { bucket = owner ? await adapter.get(bucket.id) : { ...bucket, ...await adapter.status(bucket.id) }; syncDetails(); if (!owner) await afterStatus(); await refreshGallery(); }));
+  window.addEventListener('focus', run(async () => { if (adminLockedView) return; bucket = owner ? await adapter.get(bucket.id) : { ...bucket, ...await adapter.status(bucket.id) }; syncDetails(); if (!owner) await afterStatus(); await refreshGallery(); }));
   window.addEventListener('pagehide', event => {
     // A cached guest page still owns any selected files and in-flight uploads.
     if (!owner && event.persisted) return;

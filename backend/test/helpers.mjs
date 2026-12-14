@@ -117,6 +117,7 @@ export class FakeDynamo {
       run: () => {
         if (kind === 'Put') { checkItem(input.Item); this.items.set(id(key), copy(input.Item)); return undefined; }
         if (kind === 'Delete') { this.items.delete(id(key)); return undefined; }
+        if (kind === 'ConditionCheck') return undefined;
         const item = copy(this.items.get(id(key))) || { ...key }; update(item); checkItem(item); this.items.set(id(key), item);
         return input.ReturnValues === 'ALL_NEW' ? copy(item) : undefined;
       },

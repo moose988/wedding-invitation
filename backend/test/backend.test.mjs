@@ -1249,6 +1249,10 @@ test('alarms and access logs exist, and every alarm notifies the required topic'
   const deploy = readFileSync(new URL('../deploy.sh', import.meta.url), 'utf8');
   assert.ok(deploy.includes('AlarmTopicArn="$ALARM_TOPIC"')); assert.match(deploy, /\[ \$# -ge 5 \]/);
 });
+test('API CORS lets the browser send the album unlock header, and no more than needed', () => {
+  const cors = template('template.yaml').Resources.Api.Properties.CorsConfiguration;
+  assert.deepEqual(cors.AllowHeaders, ['authorization', 'content-type', 'x-album-unlock']);
+});
 test('API throttling leaves room for 200 devices across several buckets and limits minting by route', () => {
   const t = template('template.yaml');
   assert.equal(t.Parameters.ApiRateLimit.Default, 1500); assert.equal(t.Parameters.ApiBurstLimit.Default, 3000);

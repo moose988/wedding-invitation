@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 
 // Per-photo limits. Bucket sizes live in sizes.mjs.
 export const LIMITS = Object.freeze({
@@ -41,7 +41,9 @@ export function verifyGuestToken(secret, token, now = Date.now()) {
 
 // Album lock: a 4-digit code an owner puts on the album. Only its scrypt hash is stored. N = 2^15 with r = 8 needs 32 MiB,
 // which is at Node's default maxmem, so maxmem is raised. About 60 ms on a laptop core, a few times that on a 512 MB Lambda.
-export const LOCK = Object.freeze({ maxTries: 5, lockoutMs: 15 * 60 * 1000, lockoutCapMs: 24 * 3600 * 1000, unlockMs: 60 * 60 * 1000, N: 2 ** 15, r: 8, p: 1, keyLength: 32 });
+// Tries are counted per bucket and account (maxTries, then a lockout), and per account across all buckets (dailyFailures
+// wrong codes in any rolling 24 hours).
+export const LOCK = Object.freeze({ maxTries: 5, lockoutMs: 15 * 60 * 1000, lockoutCapMs: 24 * 3600 * 1000, unlockMs: 60 * 60 * 1000, dailyFailures: 20, dayMs: 24 * 3600 * 1000, N: 2 ** 15, r: 8, p: 1, keyLength: 32 });
 export const validCode = value => typeof value === 'string' && /^[0-9]{4}$/.test(value);
 // 15 minutes, doubling with every lockout in a row, at most a day.
 export const lockoutMs = lockouts => Math.min(LOCK.lockoutMs * 2 ** Math.min(lockouts || 0, 20), LOCK.lockoutCapMs);
@@ -50,28 +52,52 @@ export async function hashCode(code) {
   const { N, r, p, keyLength } = LOCK, salt = randomBytes(16);
   return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${(await scryptKey(code, salt, N, r, p, keyLength)).toString('base64')}`;
 }
-// Parameters come from the stored hash, so they can be raised later. Bounded, so a bad record cannot cost a minute.
+// Only exactly what hashCode writes is accepted, so a hand-edited record can never make one check cost more.
 export async function checkCode(code, stored) {
-  const [kind, N, r, p, salt, hash] = String(stored).split('$'), n = Number(N), rr = Number(r), pp = Number(p), expected = Buffer.from(hash || '', 'base64');
-  if (kind !== 'scrypt' || !(n >= 2 ** 14 && n <= 2 ** 17 && (n & (n - 1)) === 0) || !(rr >= 1 && rr <= 16) || !(pp >= 1 && pp <= 2) || expected.length < 16 || !salt) return false;
-  return timingSafeEqual(await scryptKey(code, Buffer.from(salt, 'base64'), n, rr, pp, expected.length), expected);
+  const { N, r, p, keyLength } = LOCK, [kind, n, rr, pp, salt, hash, extra] = String(stored).split('$');
+  const saltBytes = Buffer.from(salt || '', 'base64'), expected = Buffer.from(hash || '', 'base64');
+  if (kind !== 'scrypt' || n !== String(N) || rr !== String(r) || pp !== String(p) || saltBytes.length !== 16 || expected.length !== keyLength || extra !== undefined) return false;
+  return timingSafeEqual(await scryptKey(code, saltBytes, N, r, p, keyLength), expected);
 }
+// Names one stored hash (so its random salt): every set, change or reset gives a new one, whatever the clock says.
+export const lockFingerprint = hash => createHash('sha256').update(String(hash)).digest('base64url').slice(0, 22);
 // Unlock tokens are signed with their own key, derived from the guest-token secret, so neither can pass for the other.
-// Bound to bucket, account and lock version: a changed or removed code kills every one of them.
+// Bound to bucket, account, lock version and the hash's fingerprint: a changed or removed code kills every one of them.
 const unlockKey = secret => createHmac('sha256', secret).update('album-unlock-v1').digest();
-export function signUnlockToken(secret, { bucketId, uid, version }, now = Date.now()) {
-  const expiresAt = now + LOCK.unlockMs, body = b64(JSON.stringify({ b: bucketId, u: uid, v: version, e: expiresAt }));
+export function signUnlockToken(secret, { bucketId, uid, version, hash }, now = Date.now()) {
+  const expiresAt = now + LOCK.unlockMs, body = b64(JSON.stringify({ b: bucketId, u: uid, v: version, s: lockFingerprint(hash), e: expiresAt }));
   return { unlockToken: `u.${body}.${createHmac('sha256', unlockKey(secret)).update(body).digest('base64url')}`, expiresAt };
 }
-export function verifyUnlockToken(secret, token, { bucketId, uid, version }, now = Date.now()) {
+export function verifyUnlockToken(secret, token, { bucketId, uid, version, hash }, now = Date.now()) {
   const [prefix, body, signature, extra] = String(token ?? '').split('.');
-  if (prefix !== 'u' || !body || !signature || extra !== undefined) return false;
+  if (prefix !== 'u' || !body || !signature || extra !== undefined || !Number.isInteger(version) || typeof hash !== 'string' || !hash) return false;
   const expected = createHmac('sha256', unlockKey(secret)).update(body).digest(), given = Buffer.from(signature, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return false;
   try {
     const c = JSON.parse(Buffer.from(body, 'base64url').toString());
-    return c.b === bucketId && c.u === uid && c.v === version && Number.isFinite(c.e) && c.e > now;
+    return c.b === bucketId && c.u === uid && c.v === version && c.s === lockFingerprint(hash) && Number.isFinite(c.e) && c.e > now;
   } catch { return false; }
+}
+// Opaque page cursors (AES-256-GCM, own key from the secret), for routes that must not show what a store cursor holds
+// (photo ids, times). Bound to route and bucket. Anything that does not open is a bad cursor.
+const cursorKey = secret => createHmac('sha256', secret).update('page-cursor-v1').digest();
+export function sealCursor(secret, cursor, scope) {
+  if (!cursor) return null;
+  const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', cursorKey(secret), iv).setAAD(Buffer.from(scope));
+  const sealed = Buffer.concat([cipher.update(cursor, 'utf8'), cipher.final()]);
+  return `c.${Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString('base64url')}`;
+}
+export function openCursor(secret, cursor, scope) {
+  if (cursor === undefined || cursor === null) return undefined;
+  const bad = () => new HttpError(400, 'Invalid page cursor.', 'INVALID_CURSOR');
+  if (typeof cursor !== 'string' || !cursor.startsWith('c.') || cursor.length > 2048) throw bad();
+  const raw = Buffer.from(cursor.slice(2), 'base64url');
+  if (raw.length < 29) throw bad();
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', cursorKey(secret), raw.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(scope));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+  } catch { throw bad(); }
 }
 
 // Walk JPEG segments to the first start-of-frame marker. Returns { width, height }, 'truncated' if the frame header

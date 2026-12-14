@@ -88,16 +88,23 @@ Each bucket has `showUploaderNames` (default on), set by an admin at creation or
 
 ## Album code
 
-An owner listed on the bucket can put a 4-digit code on the album. While it is set, owners and admins get 423 `ALBUM_LOCKED` on every route under `/b/<id>/photos` and `/b/<id>/deleted` (lists, image and thumbnail URLs, owner deletes, deleted photos, restore) unless they send `x-album-unlock` with a token from `POST /b/<id>/lock/unlock {code}`. The token lasts 60 minutes and is bound to the bucket, the account and the code's version, so changing or removing the code ends every token. Guests are never asked. Bucket view, details, pause, sizes, owners, backup counts, redrive and bucket deletion stay open, and the view shows only `locked` and `lockedOutUntil`.
+An owner listed on the bucket can put a 4-digit code on the album. Platform admins never can: they get 403 `OWNER_ONLY` on all four lock routes, even when listed as owners, and keep every route that shows no photos. While a code is set, owners and admins get 423 `ALBUM_LOCKED` on every route under `/b/<id>/photos` and `/b/<id>/deleted` (lists, image and thumbnail URLs, owner deletes, deleted photos, single restore). The way past it is `x-album-unlock` with a token from `POST /b/<id>/lock/unlock {code}`. The token lasts 60 minutes and is bound to the bucket, the account, the code's version and its salt, so changing or removing the code ends every token. Guests are never asked. Bucket view, details, pause, sizes, owners, backup counts, redrive and bucket deletion stay open. The view adds only `locked`, `canUnlock` (a listed owner who is not an admin: keypad, otherwise "Locked by owner") and `lockedOutUntil` (the caller's own lockout, never anyone else's).
 
 ```text
-POST /b/<id>/lock          {code}             set; needs an email in the ID token (reset links go there)
-POST /b/<id>/lock/change   {code, newCode}    listed owners only
-POST /b/<id>/lock/remove   {code}             listed owners only
-POST /b/<id>/lock/unlock   {code}             any owner or admin
+POST /b/<id>/lock                  {code}             set; needs an email in the ID token (reset links go there)
+POST /b/<id>/lock/change           {code, newCode}
+POST /b/<id>/lock/remove           {code}
+POST /b/<id>/lock/unlock           {code}             -> { unlockToken, expiresAt }
+POST /b/<id>/deleted/restore-all   {cursor?}          admins; works while locked; -> { restored, skipped, nextCursor }
 ```
 
-Only a salted scrypt hash is stored, on META. Each try is spent before the code is checked, under a condition on the counters it read, so parallel guesses never get more than 5 checks. Five wrong codes lock it for 15 minutes, doubling each time up to a day (429 `ALBUM_LOCKED_OUT`); a right code starts over. Anyone with access to the table or the S3 bucket in AWS is not stopped by this.
+Only a salted scrypt hash is stored, on META. Tries are counted per account: per bucket (`LOCKTRY#<uid>`, removed with the bucket) and across all buckets (`UID#<uid> / LOCKBUDGET`, TTL'd). Each try is spent before the code is checked, under a condition on what was just read, so parallel guesses never get more checks than that. Five wrong codes on one bucket lock that account out of it for 15 minutes, doubling each time up to a day. Twenty wrong codes in any 24 hours lock the account out of every bucket (429 `ALBUM_LOCKED_OUT`). A right code clears only the caller's own counter and gives its try back. The last lockout (account and time) is kept on the lock for a notice to the owner.
+
+Restore-all brings back every deleted photo that can come back, 50 records a call: pass `nextCursor` back until it is null. It follows the single restore's rules (quota, `BACKUP_NOT_READY`), skips what cannot come back, so a repeat restores nothing twice, and answers with counts only. Its cursor and redrive's are sealed (AES-GCM with a key derived from the secret), so they show no photo ids or times.
+
+The code only guards the API. S3 backups and DynamoDB point-in-time recovery are never affected by it, and anyone with access to the table or the buckets in AWS is not stopped by it.
+
+**Rollback:** the code before the album lock ignores `lock` on META, so rolling the API back to it silently opens every locked album to owners and admins, with no notice. Prefer a hotfix that keeps the 423 gate. If a full rollback cannot be avoided, list the locked buckets first (META items with a `lock` attribute) and tell their owners. Rolling forward again restores the protection with the same codes.
 
 ## Event songs
 

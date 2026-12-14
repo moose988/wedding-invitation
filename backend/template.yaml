@@ -222,7 +222,7 @@ Resources:
       CorsConfiguration:
         AllowOrigins: !Ref AllowedOrigin
         AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
-        AllowHeaders: [authorization, content-type]
+        AllowHeaders: [authorization, content-type, x-album-unlock] # x-album-unlock: the album code unlock token
         MaxAge: 600
       DefaultRouteSettings: { ThrottlingBurstLimit: !Ref ApiBurstLimit, ThrottlingRateLimit: !Ref ApiRateLimit }
       AccessLogSettings:

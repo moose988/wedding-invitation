@@ -1,0 +1,76 @@
+/* QD Events · public partner application form (same look as templates.html) */
+:root {
+  --ink: #16111a; --ink-2: #221a27; --ivory: #f7f1e8; --ivory-soft: #f7f1e8b3; --line: #f7f1e826;
+  --gold: #c9a35b; --gold-2: #e9cf90; --danger: #ff9b8f;
+  --foil: linear-gradient(100deg, #8c672c 0%, #e9cf90 28%, #fff3cf 42%, #c49a52 62%, #8c672c 100%);
+  --display: "Cormorant Garamond", Georgia, serif; --body: "Outfit", system-ui, sans-serif;
+  --ar-display: "Reem Kufi", "IBM Plex Sans Arabic", sans-serif; --ar-body: "IBM Plex Sans Arabic", system-ui, sans-serif;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100svh; font: 400 16px/1.55 var(--body); color: var(--ivory);
+  background: radial-gradient(80% 50% at 85% 0%, #3a2742 0%, transparent 60%), radial-gradient(60% 40% at 0% 30%, #2a1f2f 0%, transparent 70%), var(--ink);
+  background-attachment: fixed;
+}
+:lang(ar) body { font-family: var(--ar-body); }
+button, input, select { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.pt-top {
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between;
+  padding: calc(14px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left));
+  background: var(--ink);
+}
+.pt-brand { font: 600 13px/1 var(--body); letter-spacing: .32em; text-transform: uppercase; direction: ltr; }
+.pt-brand em { font-style: normal; color: var(--gold-2); }
+.pt-lang { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: #ffffff0d; cursor: pointer; direction: ltr; }
+.pt-lang span { min-width: 36px; padding: 6px 10px; border-radius: 999px; font: 500 13px/1 var(--body); color: var(--ivory-soft); text-align: center; }
+.pt-lang span[data-lang=ar] { font-family: var(--ar-display); font-size: 15px; }
+.pt-lang[data-active=en] span[data-lang=en], .pt-lang[data-active=ar] span[data-lang=ar] { background: var(--foil); color: var(--ink); }
+
+main { width: min(620px, 100%); margin: 0 auto; padding: 0 max(20px, env(safe-area-inset-left)) calc(40px + env(safe-area-inset-bottom)); }
+
+.pt-hero { padding: clamp(24px, 7vw, 64px) 0 24px; text-align: center; }
+.pt-kicker { margin: 0 0 12px; font: 500 11px/1 var(--body); letter-spacing: .34em; text-transform: uppercase; color: var(--gold-2); }
+h1 { margin: 0; font: 500 clamp(40px, 11vw, 72px)/1 var(--display); color: transparent; background: var(--foil); -webkit-background-clip: text; background-clip: text; }
+.pt-lede { max-width: 34ch; margin: 16px auto 0; font-weight: 300; font-size: 17px; color: var(--ivory-soft); }
+:lang(ar) h1 { font-family: var(--ar-display); font-size: clamp(36px, 10vw, 60px); line-height: 1.3; }
+:lang(ar) .pt-kicker { letter-spacing: 0; font: 500 14px/1 var(--ar-body); }
+
+.pt-form fieldset { margin: 0 0 18px; padding: 18px 16px 6px; border: 1px solid var(--line); border-radius: 18px; background: #ffffff08; }
+.pt-form legend { padding: 0 8px; font: 500 12px/1 var(--body); letter-spacing: .2em; text-transform: uppercase; color: var(--gold-2); }
+:lang(ar) .pt-form legend { letter-spacing: 0; font: 500 15px/1 var(--ar-body); }
+.pt-field { display: block; margin-bottom: 14px; font-size: 15px; }
+.pt-field small, .pt-check small { color: var(--ivory-soft); font-size: 13px; }
+.pt-field input, .pt-field select {
+  display: block; width: 100%; min-height: 50px; margin-top: 6px; padding: 12px 14px;
+  font-size: 16px; /* 16px stops iOS from zooming in on focus */
+  border: 1px solid var(--line); border-radius: 12px; background: var(--ink-2); outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+.pt-field select { background-image: linear-gradient(45deg, transparent 50%, var(--gold-2) 50%), linear-gradient(135deg, var(--gold-2) 50%, transparent 50%); background-position: calc(100% - 20px) 22px, calc(100% - 15px) 22px; background-size: 5px 5px; background-repeat: no-repeat; padding-inline-end: 36px; }
+[dir=rtl] .pt-field select { background-position: 15px 22px, 20px 22px; }
+:lang(ar) .pt-field input[dir=ltr] { text-align: right; }
+.pt-field input:focus, .pt-field select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px #c9a35b40; }
+.pt-check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; font-size: 15px; cursor: pointer; }
+.pt-check input { flex: none; width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--gold); }
+.pt-consent { margin: 4px 4px 16px; color: var(--ivory-soft); }
+.is-invalid input, .is-invalid select { border-color: var(--danger); }
+.pt-check.is-invalid { color: var(--danger); }
+.pt-hp { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; opacity: 0; pointer-events: none; }
+.pt-error { min-height: 1.4em; margin: 0 4px 10px; color: var(--danger); font-size: 15px; }
+.pt-submit {
+  width: 100%; min-height: 54px; border: 0; border-radius: 999px; background: var(--foil); color: var(--ink);
+  font-weight: 600; font-size: 17px; cursor: pointer;
+}
+.pt-submit:disabled { opacity: .6; cursor: progress; }
+.pt-submit:focus-visible, .pt-lang:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 3px; }
+
+.pt-done { padding: 40px 20px; border: 1px solid var(--line); border-radius: 18px; background: #ffffff08; text-align: center; outline: none; }
+.pt-done h2 { margin: 0 0 10px; font: 500 40px/1.1 var(--display); color: var(--gold-2); }
+:lang(ar) .pt-done h2 { font-family: var(--ar-display); }
+.pt-done p { margin: 0; color: var(--ivory-soft); }
+
+.pt-foot { padding: 28px 0 0; text-align: center; font-size: 13px; color: var(--ivory-soft); }

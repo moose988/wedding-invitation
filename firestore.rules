@@ -2053,6 +2053,46 @@ service cloud.firestore {
         && request.resource.data.updatedBy == request.auth.uid;
     }
 
+    // Partner (reseller) applications from the public partners.html form.
+    // Anyone, signed in or not, may create one well-formed application; nobody
+    // but an enabled platform admin may read, list, change or delete them, and
+    // admins may only change the review status. Mirrors partner-application.js.
+    function validPartnerText(value, minSize, maxSize) {
+      return value is string && value.size() >= minSize && value.size() <= maxSize;
+    }
+
+    function validPartnerApplication(data) {
+      return data.keys().hasOnly(["businessName", "contactName", "phone", "whatsappSame", "email", "businessType",
+          "country", "otherCountry", "city", "expectedSales", "licenseNumber", "website", "consent", "lang", "status", "createdAt"])
+        && data.keys().hasAll(["businessName", "contactName", "phone", "whatsappSame", "email", "businessType",
+          "country", "otherCountry", "city", "expectedSales", "licenseNumber", "website", "consent", "lang", "status", "createdAt"])
+        && validPartnerText(data.businessName, 2, 160)
+        && validPartnerText(data.contactName, 2, 120)
+        && validPartnerText(data.phone, 6, 24) && data.phone.matches("^[+]?[0-9 ()-]{6,24}$")
+        && data.whatsappSame is bool
+        && validPartnerText(data.email, 5, 254) && data.email.matches("^[^@ ]+@[^@ ]+[.][^@ ]+$")
+        && data.businessType in ["event_planner", "wedding_hall", "print_shop", "agency", "other"]
+        && data.country in ["AE", "SA", "QA", "KW", "BH", "OM", "JO", "EG", "LB", "IQ", "OTHER"]
+        && validPartnerText(data.otherCountry, 0, 60)
+        && (data.country == "OTHER" ? data.otherCountry.size() >= 2 : data.otherCountry == "")
+        && validPartnerText(data.city, 0, 80)
+        && data.expectedSales in ["1-10", "11-50", "51-100", "100+"]
+        && validPartnerText(data.licenseNumber, 0, 60)
+        && validPartnerText(data.website, 0, 200)
+        && data.consent == true
+        && data.lang in ["en", "ar"];
+    }
+
+    match /partnerApplications/{applicationId} {
+      allow create: if validPartnerApplication(request.resource.data)
+        && request.resource.data.status == "new"
+        && request.resource.data.createdAt == request.time;
+      allow get, list, delete: if isPlatformAdmin();
+      allow update: if isPlatformAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"])
+        && request.resource.data.status in ["new", "contacted", "approved", "rejected"];
+    }
+
     match /platformAdmins/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId;
       allow list, write: if false;

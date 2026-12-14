@@ -85,6 +85,16 @@
       "source": "/side.html",
       "destination": "/side",
       "permanent": false
+    },
+    {
+      "source": "/partners.html",
+      "destination": "/partners",
+      "permanent": false
+    },
+    {
+      "source": "/partner-applications.html",
+      "destination": "/partner-applications",
+      "permanent": false
     }
   ],
   "rewrites": [
@@ -139,6 +149,14 @@
     {
       "source": "/side",
       "destination": "/side.html"
+    },
+    {
+      "source": "/partners",
+      "destination": "/partners.html"
+    },
+    {
+      "source": "/partner-applications",
+      "destination": "/partner-applications.html"
     }
   ],
   "headers": [
@@ -286,6 +304,24 @@
     },
     {
       "source": "/side",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    },
+    {
+      "source": "/partners",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    },
+    {
+      "source": "/partner-applications",
       "headers": [
         {
           "key": "Cache-Control",

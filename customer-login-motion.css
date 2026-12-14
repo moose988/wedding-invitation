@@ -542,6 +542,9 @@
     animation: clm-shake calc(420ms * var(--clm-k)) var(--clm-ease-soft) both;
   }
 
+  /* The reset panel opens after load; its fields must not replay the page entrance. */
+  [data-account-surface="customer"] .planner-login__reset-form > * { animation: none; }
+
   [data-account-surface="customer"] .planner-login__card.clm-card-shake {
     animation: clm-shake-soft calc(520ms * var(--clm-k)) var(--clm-ease-soft) both;
   }

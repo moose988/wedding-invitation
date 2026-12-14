@@ -12,7 +12,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./dashboard.css" />
-    <link rel="stylesheet" href="./dashboard-login.css?v=20261214-forgot-password-1" />
+    <link rel="stylesheet" href="./dashboard-login.css?v=20261214-forgot-password-2" />
       <link rel="stylesheet" href="./customer-access.css?v=20261029-recovery-1" />
     <link rel="stylesheet" href="./customer-login-motion.css?v=20261029-occasions-1" />
   <link rel="stylesheet" href="./skeleton.css?v=1"></head>
@@ -163,13 +163,13 @@
               <form class="planner-login__form planner-login__reset-form" id="resetForm" novalidate>
                 <label class="planner-login__field" for="resetEmail">
                   <span id="resetEmailLabel">Email</span>
-                  <input id="resetEmail" name="resetEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" required />
+                  <input id="resetEmail" name="resetEmail" dir="ltr" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" required />
                 </label>
                 <button class="planner-login__submit" type="submit" id="resetSendButton">
                   <span id="resetSendLabel">Send reset link</span>
                 </button>
               </form>
-              <p class="planner-login__status planner-login__reset-status" id="resetStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+              <p class="planner-login__status planner-login__reset-status" id="resetStatus" tabindex="-1" role="status" aria-live="polite" aria-atomic="true"></p>
               <div class="planner-login__reset-links">
                 <button class="planner-login__link-button" type="button" id="resetBackButton">Back to sign in</button>
                 <a class="planner-login__link-button" id="resetSupportLink" data-reset-support href="https://wa.me/971504611123" target="_blank" rel="noopener noreferrer">Still stuck? Message us</a>
@@ -183,7 +183,7 @@
       </div>
     </main>
 
-    <script type="module" src="./dashboard-login.js?v=20261214-forgot-password-1"></script>
+    <script type="module" src="./dashboard-login.js?v=20261214-forgot-password-2"></script>
     <script defer src="./customer-login-motion.js?v=20261028-login-motion-3"></script>
   <script type="module" src="./action-feedback.js"></script></body>
 </html>

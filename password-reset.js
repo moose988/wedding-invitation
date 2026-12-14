@@ -54,12 +54,16 @@ export function cooldownRemainingMs(lastSentAt, now) {
   return Math.max(0, COOLDOWN_MS - (now - lastSentAt));
 }
 
-// The user returns to the same page on the same origin after choosing a new password.
-export function buildActionCodeSettings(origin) {
-  return { url: `${origin}/dashboard-login.html`, handleCodeInApp: false };
+// The user returns to their own sign in page on the same origin after choosing a new
+// password. Only these fixed clean paths are ever used; no caller input reaches the URL.
+const RETURN_PATHS = { admin: '/dashboard-login', customer: '/customer-login' };
+
+export function buildActionCodeSettings(origin, surface) {
+  const path = surface === 'customer' ? RETURN_PATHS.customer : RETURN_PATHS.admin;
+  return { url: `${origin}${path}`, handleCodeInApp: false };
 }
 
-export async function requestPasswordReset({ sendPasswordResetEmail, auth, email, origin, lang = 'en', now = Date.now(), lastSentAt = 0 }) {
+export async function requestPasswordReset({ sendPasswordResetEmail, auth, email, origin, surface, lang = 'en', now = Date.now(), lastSentAt = 0 }) {
   const copy = RESET_COPY[lang] || RESET_COPY.en;
   const address = String(email || '').trim();
   if (!isValidResetEmail(address)) return { status: 'invalid-email', message: copy.invalidEmail, cooldownMs: 0 };
@@ -68,7 +72,7 @@ export async function requestPasswordReset({ sendPasswordResetEmail, auth, email
     return { status: 'cooldown', message: copy.cooldown.replace('{s}', String(Math.ceil(remaining / 1000))), cooldownMs: remaining };
   }
   try {
-    await sendPasswordResetEmail(auth, address, buildActionCodeSettings(origin));
+    await sendPasswordResetEmail(auth, address, buildActionCodeSettings(origin, surface));
   } catch (error) {
     const code = error?.code;
     if (code === 'auth/too-many-requests') return { status: 'rate-limited', message: copy.tooMany, cooldownMs: COOLDOWN_MS };

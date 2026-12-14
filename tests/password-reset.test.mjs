@@ -74,10 +74,17 @@ test('cooldown blocks a second send for 60 seconds without calling Firebase', as
 test('Firebase gets the trimmed email, the page origin continue url and no in-app handling', async () => {
   let seen;
   await run(async (...args) => { seen = args; });
+  let customerSeen;
+  await run(async (...args) => { customerSeen = args; }, { surface: 'customer' });
+  assert.equal(customerSeen[2].url, 'https://events.example.test/customer-login');
   assert.equal(seen[0], auth);
   assert.equal(seen[1], 'Person@Example.test');
-  assert.deepEqual(seen[2], { url: 'https://events.example.test/dashboard-login.html', handleCodeInApp: false });
-  assert.deepEqual(buildActionCodeSettings('http://127.0.0.1:5173'), { url: 'http://127.0.0.1:5173/dashboard-login.html', handleCodeInApp: false });
+  assert.deepEqual(seen[2], { url: 'https://events.example.test/dashboard-login', handleCodeInApp: false });
+  assert.deepEqual(buildActionCodeSettings('http://127.0.0.1:5173'), { url: 'http://127.0.0.1:5173/dashboard-login', handleCodeInApp: false });
+  assert.deepEqual(buildActionCodeSettings('http://127.0.0.1:5173', 'admin'), { url: 'http://127.0.0.1:5173/dashboard-login', handleCodeInApp: false });
+  assert.deepEqual(buildActionCodeSettings('https://events.example.test', 'customer'), { url: 'https://events.example.test/customer-login', handleCodeInApp: false });
+  // anything outside the allow list falls back to the admin page, never a caller supplied path
+  for (const surface of ['//evil.test', '/x', 'Customer', null, 42]) assert.equal(buildActionCodeSettings('https://a.test', surface).url, 'https://a.test/dashboard-login');
 });
 
 test('language pick prefers the query, then storage, then the browser', () => {
@@ -102,4 +109,17 @@ test('customer sign in page carries the same panel and no failure gated WhatsApp
   const html = await readFile(new URL('../customer-login.html', import.meta.url), 'utf8');
   for (const id of ['forgotPasswordLink', 'resetPanel', 'resetForm', 'resetEmail', 'resetSendButton']) assert.match(html, new RegExp(`id="${id}"`));
   assert.doesNotMatch(html, /customerPasswordRecovery/);
+});
+
+test('fix round 1: cooldown busy ring, customer motion, shared storage, focus and ltr email are wired', async () => {
+  const [js, css, motionCss, dashHtml, custHtml, access] = await Promise.all(['../dashboard-login.js', '../dashboard-login.css', '../customer-login-motion.css', '../dashboard-login.html', '../customer-login.html', '../customer-access.css'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
+  assert.match(js, /classList\.remove\("is-busy", "is-auto-busy"\)/);
+  assert.match(js, /localStorage\.getItem\(RESET_SENT_KEY\)/);
+  assert.doesNotMatch(js, /sessionStorage\.(get|set)Item\(RESET_SENT_KEY/);
+  assert.match(js, /accountSurface === "customer"/);
+  assert.match(js, /status\.focus\(\)/);
+  assert.match(css, /planner-login__reset-form \.planner-login__submit:disabled:not\(\[aria-busy="true"\]\)\s*\{[^}]*cursor: not-allowed/);
+  assert.match(motionCss, /planner-login__reset-form > \*\s*\{\s*animation: none/);
+  for (const html of [dashHtml, custHtml]) { assert.match(html, /id="resetEmail"[^>]*dir="ltr"/); assert.match(html, /id="resetStatus"[^>]*tabindex="-1"/); }
+  assert.doesNotMatch(access, /customer-login__recovery/);
 });

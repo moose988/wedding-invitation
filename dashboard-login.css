@@ -862,3 +862,5 @@
 .planner-login__reset-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 6px; }
 .planner-login__reset-links .planner-login__link-button:last-child { color: #69766e; font-weight: 600; font-size: 12px; }
 .planner-login__form[hidden], .planner-login__status[hidden] { display: none; }
+.planner-login__reset-form .planner-login__submit:disabled:not([aria-busy="true"]) { cursor: not-allowed; }
+.planner-login__reset-status:focus { outline: none; }

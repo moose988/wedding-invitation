@@ -13,7 +13,7 @@ import * as accountApi from "./firebase-config.js";
 import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
-import { RESET_COPY, cooldownRemainingMs, pickResetLanguage, requestPasswordReset } from "./password-reset.js";
+import { RESET_COPY, cooldownRemainingMs, pickResetLanguage, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -178,7 +178,7 @@ async function redirectAfterLogin() {
 }
 
 function readLastSent() {
-  try { return Number(sessionStorage.getItem(RESET_SENT_KEY)) || 0; } catch { return 0; }
+  try { return Number(localStorage.getItem(RESET_SENT_KEY)) || 0; } catch { return 0; }
 }
 
 function initPasswordReset() {
@@ -203,7 +203,7 @@ function initPasswordReset() {
   const emailInput = document.getElementById("loginEmail");
   const resetEmail = document.getElementById("resetEmail");
   const updateSupport = () => { support.href = passwordRecoveryUrl(resetEmail.value); };
-  resetEmail.addEventListener("input", updateSupport);
+  resetEmail.addEventListener("input", () => { updateSupport(); clearResetStatus(); });
 
   const setOpen = (open) => {
     panel.hidden = !open;
@@ -212,6 +212,7 @@ function initPasswordReset() {
     link.setAttribute("aria-expanded", String(open));
     if (open) {
       resetEmail.value = emailInput.value.trim();
+      clearResetStatus();
       updateSupport();
       renderResetButton();
       resetEmail.focus();
@@ -232,11 +233,18 @@ function renderResetButton() {
   window.clearTimeout(resetTimer);
   if (resetBusy) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
     label.textContent = copy.sending;
     return;
   }
   const remaining = cooldownRemainingMs(readLastSent(), Date.now());
   button.disabled = remaining > 0;
+  button.removeAttribute("aria-busy");
+  if (remaining > 0) {
+    // action-feedback.js marks any button that is disabled after a click as busy; a cooldown is not loading.
+    button.classList.remove("is-busy", "is-auto-busy");
+    window.setTimeout(() => button.classList.remove("is-busy", "is-auto-busy"), 80);
+  }
   label.textContent = remaining > 0 ? copy.wait.replace("{s}", String(Math.ceil(remaining / 1000))) : copy.send;
   if (remaining > 0) resetTimer = window.setTimeout(renderResetButton, 1000);
 }
@@ -257,14 +265,23 @@ async function handleResetSubmit(event) {
     auth: services.auth,
     email: document.getElementById("resetEmail").value,
     origin: window.location.origin,
+    surface: document.body.dataset.accountSurface === "customer" ? "customer" : "admin",
     lang: resetLang,
     lastSentAt: readLastSent(),
   });
   resetBusy = false;
   if (result.cooldownMs > 0 && result.status !== "cooldown") {
-    try { sessionStorage.setItem(RESET_SENT_KEY, String(Date.now())); } catch { /* cooldown still applies for this page view */ }
+    try { localStorage.setItem(RESET_SENT_KEY, String(Date.now())); } catch { /* cooldown still applies for this page view */ }
   }
   status.dataset.tone = result.status === "sent" ? "ok" : "error";
   status.textContent = result.message;
   renderResetButton();
+  // The send button is disabled now; keep keyboard and screen reader focus inside the panel.
+  status.focus();
+}
+
+function clearResetStatus() {
+  const status = document.getElementById("resetStatus");
+  status.textContent = "";
+  delete status.dataset.tone;
 }

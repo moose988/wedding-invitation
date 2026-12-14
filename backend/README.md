@@ -86,6 +86,19 @@ To restore from a backup, copy from the backup bucket's `buckets/<id>/backup/<ph
 
 Each bucket has `showUploaderNames` (default on), set by an admin at creation or later with `PATCH`. Guests may give a display name when joining or with an upload; it is stored per contributor (`CONTRIB#` items, removed with the bucket) and copied onto each photo. When the flag is off, customers' photo lists carry neither names nor contributor ids, and they cannot filter by contributor. Admins and the guest who took a photo always see the name.
 
+## Album code
+
+An owner listed on the bucket can put a 4-digit code on the album. While it is set, owners and admins get 423 `ALBUM_LOCKED` on every route under `/b/<id>/photos` and `/b/<id>/deleted` (lists, image and thumbnail URLs, owner deletes, deleted photos, restore) unless they send `x-album-unlock` with a token from `POST /b/<id>/lock/unlock {code}`. The token lasts 60 minutes and is bound to the bucket, the account and the code's version, so changing or removing the code ends every token. Guests are never asked. Bucket view, details, pause, sizes, owners, backup counts, redrive and bucket deletion stay open, and the view shows only `locked` and `lockedOutUntil`.
+
+```text
+POST /b/<id>/lock          {code}             set; needs an email in the ID token (reset links go there)
+POST /b/<id>/lock/change   {code, newCode}    listed owners only
+POST /b/<id>/lock/remove   {code}             listed owners only
+POST /b/<id>/lock/unlock   {code}             any owner or admin
+```
+
+Only a salted scrypt hash is stored, on META. Each try is spent before the code is checked, under a condition on the counters it read, so parallel guesses never get more than 5 checks. Five wrong codes lock it for 15 minutes, doubling each time up to a day (429 `ALBUM_LOCKED_OUT`); a right code starts over. Anyone with access to the table or the S3 bucket in AWS is not stopped by this.
+
 ## Event songs
 
 Admins upload one MP3 per invitation event, at most 15 MB and signed for `audio/mpeg`. The upload goes to `audio/__uploads__/<eventId>/<uploadId>.mp3`, where a one-day lifecycle rule removes abandoned uploads. Commit validates two consecutive MPEG Layer III frames on a separate playback copy. The `EVENT#<eventId> / SONG` record switches to that copy only if the song revision still matches the revision when the upload was granted. Replacement and deletion permanently remove the previous playback key and its versions without touching concurrent uploads. The API role may delete versions under `audio/*` only. Anyone with the event id can get a 15-minute signed URL, cacheable for 5 minutes. Songs are not counted in bucket sizes or backed up.

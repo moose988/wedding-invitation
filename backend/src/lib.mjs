@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 
 // Per-photo limits. Bucket sizes live in sizes.mjs.
 export const LIMITS = Object.freeze({
@@ -37,6 +37,41 @@ export function verifyGuestToken(secret, token, now = Date.now()) {
     if (typeof claims.b !== 'string' || typeof claims.c !== 'string' || claims.exp * 1000 < now) return null;
     return { bucketId: claims.b, contributorId: claims.c };
   } catch { return null; }
+}
+
+// Album lock: a 4-digit code an owner puts on the album. Only its scrypt hash is stored. N = 2^15 with r = 8 needs 32 MiB,
+// which is at Node's default maxmem, so maxmem is raised. About 60 ms on a laptop core, a few times that on a 512 MB Lambda.
+export const LOCK = Object.freeze({ maxTries: 5, lockoutMs: 15 * 60 * 1000, lockoutCapMs: 24 * 3600 * 1000, unlockMs: 60 * 60 * 1000, N: 2 ** 15, r: 8, p: 1, keyLength: 32 });
+export const validCode = value => typeof value === 'string' && /^[0-9]{4}$/.test(value);
+// 15 minutes, doubling with every lockout in a row, at most a day.
+export const lockoutMs = lockouts => Math.min(LOCK.lockoutMs * 2 ** Math.min(lockouts || 0, 20), LOCK.lockoutCapMs);
+const scryptKey = (code, salt, N, r, p, length) => new Promise((resolve, reject) => scrypt(code, salt, length, { N, r, p, maxmem: 256 * N * r }, (error, key) => (error ? reject(error) : resolve(key))));
+export async function hashCode(code) {
+  const { N, r, p, keyLength } = LOCK, salt = randomBytes(16);
+  return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${(await scryptKey(code, salt, N, r, p, keyLength)).toString('base64')}`;
+}
+// Parameters come from the stored hash, so they can be raised later. Bounded, so a bad record cannot cost a minute.
+export async function checkCode(code, stored) {
+  const [kind, N, r, p, salt, hash] = String(stored).split('$'), n = Number(N), rr = Number(r), pp = Number(p), expected = Buffer.from(hash || '', 'base64');
+  if (kind !== 'scrypt' || !(n >= 2 ** 14 && n <= 2 ** 17 && (n & (n - 1)) === 0) || !(rr >= 1 && rr <= 16) || !(pp >= 1 && pp <= 2) || expected.length < 16 || !salt) return false;
+  return timingSafeEqual(await scryptKey(code, Buffer.from(salt, 'base64'), n, rr, pp, expected.length), expected);
+}
+// Unlock tokens are signed with their own key, derived from the guest-token secret, so neither can pass for the other.
+// Bound to bucket, account and lock version: a changed or removed code kills every one of them.
+const unlockKey = secret => createHmac('sha256', secret).update('album-unlock-v1').digest();
+export function signUnlockToken(secret, { bucketId, uid, version }, now = Date.now()) {
+  const expiresAt = now + LOCK.unlockMs, body = b64(JSON.stringify({ b: bucketId, u: uid, v: version, e: expiresAt }));
+  return { unlockToken: `u.${body}.${createHmac('sha256', unlockKey(secret)).update(body).digest('base64url')}`, expiresAt };
+}
+export function verifyUnlockToken(secret, token, { bucketId, uid, version }, now = Date.now()) {
+  const [prefix, body, signature, extra] = String(token ?? '').split('.');
+  if (prefix !== 'u' || !body || !signature || extra !== undefined) return false;
+  const expected = createHmac('sha256', unlockKey(secret)).update(body).digest(), given = Buffer.from(signature, 'base64url');
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return false;
+  try {
+    const c = JSON.parse(Buffer.from(body, 'base64url').toString());
+    return c.b === bucketId && c.u === uid && c.v === version && Number.isFinite(c.e) && c.e > now;
+  } catch { return false; }
 }
 
 // Walk JPEG segments to the first start-of-frame marker. Returns { width, height }, 'truncated' if the frame header

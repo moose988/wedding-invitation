@@ -306,6 +306,47 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p', values: { ':p': fixed.gsi2pk }, limit, cursor, fixed, allowed: ['gsi2sk', 'sk'], check: k => /^(PHOTO|DELETED)#/.test(k.sk) });
       return { items: page.items.map(i => ({ imageKey: i.imageKey })), nextCursor: page.nextCursor };
     },
+    // Album lock: the `lock` map on META. Only the lock's own fields are written, by path, so settings and a reset
+    // request written in between are never lost. Every write is conditional on lock.version.
+    setLock(id, lock) {
+      const u = 'SET #lock = :lock', c = 'attribute_exists(#pk) AND attribute_not_exists(#lock) AND #status <> :deleting';
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':lock': lock, ':deleting': 'deleting' } }));
+    },
+    // One try at the code is spent BEFORE the code is checked, under a condition on the counters just read, so any number
+    // of parallel guesses get at most maxTries checks between lockouts. The try that reaches the limit sets the lockout
+    // itself; a right code then lifts it again. Raises conflict 'unlocked' or 'lockedOut' (with lockedUntil).
+    async spendLockTry(id, { now, maxTries, lockoutFor }) {
+      for (let attempt = 0; attempt < attempts * 3; attempt++) {
+        const { Item } = await send(new GetCommand({ TableName: table, Key: metaKey(id), ConsistentRead: true })), lock = Item?.lock;
+        if (!lock) throw conflict(null, [], 'unlocked');
+        if (lock.lockedUntil > now) throw Object.assign(conflict(null, [], 'lockedOut'), { lockedUntil: lock.lockedUntil });
+        const failed = lock.failed || 0, lockouts = lock.lockouts || 0, last = failed + 1 >= maxTries, lockedUntil = last ? now + lockoutFor(lockouts) : 0;
+        // A field missing (an older or hand-edited record) is matched as missing, never assumed to be 0.
+        const same = (f, v) => (lock[f] === undefined ? `attribute_not_exists(#lock.#${f})` : `#lock.#${f} = :${v}`);
+        const c = `#lock.#version = :v AND ${same('failed', 'f')} AND ${same('lockouts', 'n')}`;
+        const u = last ? 'SET #lock.#failed = :zero, #lock.#lockouts = :n1, #lock.#lockedUntil = :until' : 'SET #lock.#failed = :f1';
+        const values = { ':v': lock.version, ...(lock.failed === undefined ? {} : { ':f': failed }), ...(lock.lockouts === undefined ? {} : { ':n': lockouts }), ...(last ? { ':zero': 0, ':n1': lockouts + 1, ':until': lockedUntil } : { ':f1': failed + 1 }) };
+        try {
+          await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: values }));
+          return { lock: strip(lock), triesLeft: last ? 0 : maxTries - failed - 1, lockedUntil };
+        } catch (error) { if (!error.conflict) throw error; } // another try or a change got there first: read again
+      }
+      throw busy(new Error('lock try retries exhausted'));
+    },
+    // After a right code: tries and lockouts start over. Fails with a conflict if the code changed meanwhile.
+    clearLockTries(id, version) {
+      const u = 'SET #lock.#failed = :zero, #lock.#lockouts = :zero, #lock.#lockedUntil = :zero', c = '#lock.#version = :v';
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':zero': 0, ':v': version } }));
+    },
+    // A new hash and the next version, which kills every unlock token. Who set it and the reset email stay.
+    changeLock(id, version, hash) {
+      const u = 'SET #lock.#hash = :h, #lock.#version = :nv, #lock.#failed = :zero, #lock.#lockouts = :zero, #lock.#lockedUntil = :zero', c = '#lock.#version = :v';
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':h': hash, ':nv': version + 1, ':zero': 0, ':v': version } }));
+    },
+    removeLock(id, version) {
+      const u = 'REMOVE #lock', c = '#lock.#version = :v';
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':v': version } }));
+    },
     // Fixed-window counter. Over the limit raises a conflict; the handler turns that into 429.
     rateHit({ bucketId: id, key, max, windowMs, now }) {
       const windowStart = Math.floor(now / windowMs) * windowMs, c = 'attribute_not_exists(#n) OR #n < :max', u = 'ADD #n :one SET #ttl = :ttl';

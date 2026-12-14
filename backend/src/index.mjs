@@ -11,7 +11,11 @@ export const handler = createHandler({
   store: createStore({ client: doc, table: env.TABLE_NAME }),
   files: createFiles({ s3, bucket: env.PHOTO_BUCKET, backupS3, backupBucket: env.BACKUP_BUCKET }),
   purgePhotoFiles: createPurgeInvoker({ functionName: env.PHOTO_PURGE_FUNCTION, region: env.AWS_REGION }),
-  verifyOwner: async token => (await jwtVerify(token, jwks, { issuer: `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`, audience: env.FIREBASE_PROJECT_ID })).payload.sub,
+  // The email claim is what an album code's reset link is sent to. Lowercased; null when the account has none.
+  verifyOwner: async token => {
+    const { payload } = await jwtVerify(token, jwks, { issuer: `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`, audience: env.FIREBASE_PROJECT_ID });
+    return { uid: payload.sub, email: typeof payload.email === 'string' && payload.email ? payload.email.toLowerCase() : null };
+  },
   secret: env.GUEST_TOKEN_SECRET,
   adminUids: (env.ADMIN_UIDS || '').split(',').map(s => s.trim()).filter(Boolean),
 });

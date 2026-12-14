@@ -6,7 +6,9 @@ import { createHandler } from '../src/handler.mjs';
 import { purgeTombstone } from '../src/purge.mjs';
 import { createStore } from '../src/store.mjs';
 
-const tokenize = text => text.match(/#\w+|:\w+|<>|<=|>=|[=<>(),]|[A-Za-z_]\w*/g) || [];
+// A name token may be a document path (#lock.#version), as DynamoDB allows for nested map attributes.
+const tokenize = text => text.match(/#\w+(?:\.#\w+)*|:\w+|<>|<=|>=|[=<>(),]|[A-Za-z_]\w*/g) || [];
+const at = (item, path) => path.reduce((o, k) => (o && typeof o === 'object' && !(o instanceof Set) ? o[k] : undefined), item);
 function parseCondition(text, ctx) {
   const t = tokenize(text); let i = 0;
   const operand = () => {
@@ -20,13 +22,13 @@ function parseCondition(text, ctx) {
     if (t[i]?.toUpperCase() === 'NOT') { i += 1; const e = primary(); return item => !e(item); }
     if (['attribute_exists', 'attribute_not_exists', 'begins_with'].includes(t[i])) {
       const fn = t[i]; i += 2; const a = operand(); let b; if (t[i] === ',') { i += 1; b = operand(); } i += 1;
-      if (fn === 'attribute_exists') return item => item?.[a.path] !== undefined;
-      if (fn === 'attribute_not_exists') return item => item?.[a.path] === undefined;
-      return item => typeof item?.[a.path] === 'string' && item[a.path].startsWith(b.value);
+      if (fn === 'attribute_exists') return item => at(item, a.path) !== undefined;
+      if (fn === 'attribute_not_exists') return item => at(item, a.path) === undefined;
+      return item => typeof at(item, a.path) === 'string' && at(item, a.path).startsWith(b.value);
     }
     if (t[i] && !t[i].startsWith('#') && !t[i].startsWith(':')) throw validation(`unaliased attribute ${t[i]} in ${text}`);
     const left = operand(), op = t[i++], right = operand();
-    const read = (o, item) => (o.path ? item?.[o.path] : o.value);
+    const read = (o, item) => (o.path ? at(item, o.path) : o.value);
     return item => {
       const l = read(left, item), r = read(right, item);
       if (op === '<>') return l !== r;
@@ -43,7 +45,11 @@ function parseCondition(text, ctx) {
   return out;
 }
 const validation = message => Object.assign(new Error(message), { name: 'ValidationException' });
-const name = (token, ctx) => { ctx.usedNames.add(token); const n = ctx.names?.[token]; if (!n) throw validation(`missing name ${token}`); return n; };
+// Returns the attribute path as a list of names: one for a top-level attribute, more for a nested map value.
+const name = (token, ctx) => token.split('.').map(part => { ctx.usedNames.add(part); const n = ctx.names?.[part]; if (!n) throw validation(`missing name ${part}`); return n; });
+const top = path => { if (path.length > 1) throw validation('ADD and DELETE take top-level attributes only'); return path[0]; };
+// SET and REMOVE on a nested path need the parent map to exist, as in DynamoDB.
+const parent = (item, path) => { const p = at(item, path.slice(0, -1)); if (!p || typeof p !== 'object' || p instanceof Set) throw validation('The document path provided in the update expression is invalid for update'); return p; };
 const value = (token, ctx) => { ctx.usedValues.add(token); if (!ctx.values || !(token in ctx.values)) throw validation(`missing value ${token}`); return ctx.values[token]; };
 function parseUpdate(text, ctx) {
   const ops = [], parts = text.split(/\b(SET|ADD|REMOVE|DELETE)\b/).slice(1);
@@ -52,10 +58,10 @@ function parseUpdate(text, ctx) {
     for (const clause of parts[p + 1].split(',').map(s => s.trim()).filter(Boolean)) {
       const t = tokenize(clause);
       if (!t[0].startsWith('#')) throw validation(`unaliased attribute ${t[0]} in ${text}`);
-      if (kind === 'SET') { const n = name(t[0], ctx), v = value(t[2], ctx); ops.push(item => { item[n] = v; }); }
-      if (kind === 'ADD') { const n = name(t[0], ctx), v = value(t[1], ctx); ops.push(item => { if (v instanceof Set) item[n] = new Set([...(item[n] || []), ...v]); else item[n] = (item[n] ?? 0) + v; }); }
-      if (kind === 'DELETE') { const n = name(t[0], ctx), v = value(t[1], ctx); ops.push(item => { if (!item[n]) return; const left = [...item[n]].filter(x => !v.has(x)); if (left.length) item[n] = new Set(left); else delete item[n]; }); }
-      if (kind === 'REMOVE') { const n = name(t[0], ctx); ops.push(item => { delete item[n]; }); }
+      if (kind === 'SET') { const path = name(t[0], ctx), v = value(t[2], ctx); ops.push(item => { parent(item, path)[path.at(-1)] = structuredClone(v); }); }
+      if (kind === 'ADD') { const n = top(name(t[0], ctx)), v = value(t[1], ctx); ops.push(item => { if (v instanceof Set) item[n] = new Set([...(item[n] || []), ...v]); else item[n] = (item[n] ?? 0) + v; }); }
+      if (kind === 'DELETE') { const n = top(name(t[0], ctx)), v = value(t[1], ctx); ops.push(item => { if (!item[n]) return; const left = [...item[n]].filter(x => !v.has(x)); if (left.length) item[n] = new Set(left); else delete item[n]; }); }
+      if (kind === 'REMOVE') { const path = name(t[0], ctx); ops.push(item => { const p = path.length > 1 ? at(item, path.slice(0, -1)) : item; if (p && typeof p === 'object') delete p[path.at(-1)]; }); }
     }
   }
   return item => ops.forEach(op => op(item));
@@ -65,7 +71,7 @@ function closeContext(ctx) { // DynamoDB rejects names and values an expression 
   for (const k of Object.keys(ctx.names || {})) if (!ctx.usedNames.has(k)) throw validation(`unused name ${k}`);
   for (const k of Object.keys(ctx.values || {})) if (!ctx.usedValues.has(k)) throw validation(`unused value ${k}`);
 }
-const copy = item => { if (!item) return item; const out = {}; for (const [k, v] of Object.entries(item)) if (v !== undefined) out[k] = v instanceof Set ? new Set(v) : v; return out; };
+const copy = item => { if (!item) return item; const out = {}; for (const [k, v] of Object.entries(item)) if (v !== undefined) out[k] = v instanceof Set ? new Set(v) : v && typeof v === 'object' ? structuredClone(v) : v; return out; };
 const id = key => `${key.pk}\u0000${key.sk}`;
 const sortOn = field => (a, b) => (a[field] < b[field] ? -1 : a[field] > b[field] ? 1 : a.pk < b.pk ? -1 : a.pk > b.pk ? 1 : a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0);
 function checkItem(item) {
@@ -190,13 +196,13 @@ export function fakeFiles() {
 export const jpeg = (w = 800, h = 600, color = '#c33') => sharp({ create: { width: w, height: h, channels: 3, background: color } }).jpeg({ quality: 90 }).toBuffer();
 export const SECRET = 'x'.repeat(40), ADMIN = 'admin-uid', CUSTOMER = 'customer-uid', details = { name: 'Test Event', date: '2026-12-01', location: 'Amman' };
 
-export function harness({ dynamo = new FakeDynamo(), clock, mintPerBucket, mintPerIp, files = fakeFiles() } = {}) {
+export function harness({ dynamo = new FakeDynamo(), clock, mintPerBucket, mintPerIp, files = fakeFiles(), verifyOwner } = {}) {
   const now = clock || Date.now;
   const store = createStore({ client: dynamo, table: 'test' });
   const tokens = { 'admin-token': ADMIN, 'customer-token': CUSTOMER, 'other-token': 'other-uid', 'stranger-token': 'stranger' };
-  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; } });
-  const call = async (method, path, { token, body, query, ip } = {}) => {
-    const r = await handler({ requestContext: { http: { method, sourceIp: ip } }, rawPath: path, queryStringParameters: query, headers: token ? { authorization: `Bearer ${token}` } : {}, body: body && JSON.stringify(body) });
+  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: verifyOwner || (async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; }) });
+  const call = async (method, path, { token, body, query, ip, headers } = {}) => {
+    const r = await handler({ requestContext: { http: { method, sourceIp: ip } }, rawPath: path, queryStringParameters: query, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: body && JSON.stringify(body) });
     return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null, headers: r.headers };
   };
   const put = async (grant, pid, bid, image, thumb) => {

@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { purgeSongFiles } from './files.mjs';
-import { HttpError, LIMITS, SONG_MAX_BYTES, assertPhotoHeader, cleanGuestName, hasJpegEnd, id3Skip, looksLikeMp3, songKey, songUploadKey, validEventId, cleanDetails, newBucketId, objectKeys, signGuestToken, validBucketId, validId, validUid, verifyGuestToken } from './lib.mjs';
+import { HttpError, LIMITS, LOCK, SONG_MAX_BYTES, assertPhotoHeader, checkCode, hashCode, lockoutMs, signUnlockToken, validCode, verifyUnlockToken, cleanGuestName, hasJpegEnd, id3Skip, looksLikeMp3, songKey, songUploadKey, validEventId, cleanDetails, newBucketId, objectKeys, signGuestToken, validBucketId, validId, validUid, verifyGuestToken } from './lib.mjs';
 import { BUCKET_SIZES_GB, DEFAULT_DEMO_EXPIRY_HOURS, DEMO_EXPIRY_HOURS, DEMO_SIZE_GB, bytesForGb, isAllowedSize, overdueInfo } from './sizes.mjs';
 import { DEMO_SHARDS, SHARDS } from './store.mjs';
 
@@ -27,7 +27,10 @@ const pageArgs = query => {
   return { limit, cursor: query.cursor };
 };
 // Routes a main admin can still use while a bucket is frozen. Everyone else gets the friendly message.
-const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore)$/;
+const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore|POST \/lock\/unlock)$/;
+// While an album has a code, owners and admins need an unlock token for everything under these: photo lists, image and
+// thumbnail URLs, owner deletes, deleted-photo lists and restores. Guests are never asked.
+const LOCKED_ROUTE = /^\/(?:photos|deleted)(?:\/|$)/;
 
 export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000 }) {
   async function authenticate(headers) {
@@ -39,10 +42,12 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       if (!claims) throw new HttpError(401, 'Reopen the photo link to continue.', 'UNAUTHENTICATED');
       return { role: 'guest', bucketId: claims.bucketId, contributorId: claims.contributorId };
     }
-    let uid;
-    try { uid = await verifyOwner(token); } catch { throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED'); }
-    if (!uid) throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED');
-    return { role: 'owner', uid, isAdmin: adminUids.includes(uid) };
+    let who;
+    try { who = await verifyOwner(token); } catch { throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED'); }
+    // { uid, email } from the verified ID token. A plain uid is still accepted, with no email.
+    const uid = typeof who === 'string' ? who : who?.uid, email = typeof who?.email === 'string' && who.email ? who.email.toLowerCase() : null;
+    if (!uid || typeof uid !== 'string') throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED');
+    return { role: 'owner', uid, email, isAdmin: adminUids.includes(uid) };
   }
   const expired = m => Boolean(m.demo) && m.expiresAt <= now();
   const needAdmin = a => { if (a.role !== 'owner' || !a.isAdmin) throw new HttpError(403, 'Only the main admin can do this.', 'ADMIN_ONLY'); };
@@ -57,6 +62,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     const c = counters || await store.readCounters(m.bucketId);
     return {
       ...publicMeta(m), usedBytes: c.usedBytes, limitBytes: m.limitBytes, limitGb: m.limitGb, photoCount: c.photoCount, backupBytes: c.backupBytes, frozen: Boolean(m.frozen), showUploaderNames: namesShown(m), expired: expired(m), canFreeze: Boolean(a.isAdmin), canAdmin: Boolean(a.isAdmin),
+      locked: Boolean(m.lock), lockedOutUntil: m.lock?.lockedUntil > now() ? m.lock.lockedUntil : null, // never the hash, email or reset
       ...(a.isAdmin ? { owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : {}),
     };
   };
@@ -216,8 +222,52 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     return reply(200, { items: await Promise.all(metas.map(m => view(a, m))), nextCursor });
   }
 
-  async function route(method, rest, query, body, a, meta) {
+  // ---------- album lock ----------
+  const notLocked = () => new HttpError(409, 'This album has no code.', 'NOT_LOCKED');
+  const lockChanged = () => new HttpError(409, 'The album code just changed. Try again.', 'LOCK_CHANGED');
+  const lockedOut = until => { const seconds = Math.max(1, Math.ceil((until - now()) / 1000)); return Object.assign(new HttpError(429, 'Too many wrong codes. Try again later.', 'ALBUM_LOCKED_OUT', String(seconds)), { extra: { retryAfter: seconds, lockedOutUntil: until } }); };
+  const unlockFor = (a, bid, version) => signUnlockToken(secret, { bucketId: bid, uid: a.uid, version }, now());
+  const unlocked = (a, meta, headers) => verifyUnlockToken(secret, headers['x-album-unlock'], { bucketId: meta.bucketId, uid: a.uid, version: meta.lock.version }, now());
+  // Spends one try, then checks the code against the hash that try was spent on. Returns that lock when right.
+  async function proveCode(bid, code) {
+    let spent;
+    try { spent = await store.spendLockTry(bid, { now: now(), maxTries: LOCK.maxTries, lockoutFor: lockoutMs }); }
+    catch (error) {
+      if (error.reason === 'unlocked') throw notLocked();
+      if (error.reason === 'lockedOut') throw lockedOut(error.lockedUntil);
+      throw error;
+    }
+    if (await checkCode(code, spent.lock.hash)) return spent.lock;
+    if (spent.lockedUntil) throw lockedOut(spent.lockedUntil);
+    throw Object.assign(new HttpError(403, 'That code is not right.', 'WRONG_CODE'), { extra: { triesLeft: spent.triesLeft } });
+  }
+  const lockWrite = async write => { try { await write; } catch (error) { if (error.conflict) throw lockChanged(); throw error; } };
+  // Set, change and remove are for the owners listed on the bucket only, admins included only if listed. Unlock is for
+  // any owner or admin, and always needs the code.
+  async function lockRoute(a, meta, action, body) {
+    needHost(a);
+    const bid = meta.bucketId;
+    if (action !== 'unlock' && !(meta.owners || []).includes(a.uid)) throw new HttpError(403, 'Only the album owner can change its code.', 'OWNER_ONLY');
+    if (!validCode(body.code) || (action === 'change' && !validCode(body.newCode))) throw new HttpError(400, 'The album code is 4 digits.', 'INVALID_CODE');
+    if (action === '') {
+      if (!a.email) throw new HttpError(400, 'This account has no email address, so a forgotten code could not be reset.', 'NO_EMAIL');
+      if (meta.lock) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED');
+      // The version starts at the time it is set, so a code removed and set again never reuses an old token's version.
+      const stamp = now(), lock = { hash: await hashCode(body.code), version: stamp, email: a.email, setBy: a.uid, setAt: stamp, failed: 0, lockedUntil: 0, lockouts: 0 };
+      try { await store.setLock(bid, lock); } catch (error) { if (error.conflict) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED'); throw error; }
+      return { locked: true, ...unlockFor(a, bid, lock.version) };
+    }
+    const lock = await proveCode(bid, body.code);
+    if (action === 'unlock') { await lockWrite(store.clearLockTries(bid, lock.version)); return unlockFor(a, bid, lock.version); }
+    if (action === 'change') { await lockWrite(store.changeLock(bid, lock.version, await hashCode(body.newCode))); return { locked: true, ...unlockFor(a, bid, lock.version + 1) }; }
+    await lockWrite(store.removeLock(bid, lock.version));
+    return { locked: false };
+  }
+
+  async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
+    if (a.role === 'owner' && meta.lock && LOCKED_ROUTE.test(rest) && !unlocked(a, meta, headers)) throw new HttpError(423, 'This album is locked. Enter the album code to continue.', 'ALBUM_LOCKED');
+    if (method === 'POST' && (m = rest.match(/^\/lock(?:\/(change|remove|unlock))?$/))) return reply(200, await lockRoute(a, meta, m[1] || '', body));
     if (method === 'GET' && rest === '') { needHost(a); return reply(200, await view(a, meta)); }
     if (method === 'PATCH' && rest === '') {
       needHost(a);
@@ -484,9 +534,9 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
         return rest === '/public' ? reply(200, publicMeta(meta)) : await mint(event, id, body);
       }
       const a = await authenticate(event.headers || {});
-      return await route(method, rest, query, body, a, await loadFor(a, id, method, rest));
+      return await route(method, rest, query, body, a, await loadFor(a, id, method, rest), event.headers || {});
     } catch (error) {
-      if (error instanceof HttpError) return reply(error.status, { error: error.message, code: error.code }, error.retryAfter ? { 'retry-after': error.retryAfter } : {});
+      if (error instanceof HttpError) return reply(error.status, { error: error.message, code: error.code, ...error.extra }, error.retryAfter ? { 'retry-after': error.retryAfter } : {});
       if (error.invalidCursor) return reply(400, { error: 'Invalid page cursor.', code: 'INVALID_CURSOR' });
       if (error.busy) return reply(503, { error: 'Things are busy right now. Please try again.', code: 'BUSY' }, { 'retry-after': '1' });
       if (error.conflict) return reply(409, { error: 'This changed in the meantime. Please reload and try again.', code: 'CONFLICT' });

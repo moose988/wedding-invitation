@@ -41,9 +41,10 @@ export function verifyGuestToken(secret, token, now = Date.now()) {
 
 // Album lock: a 4-digit code an owner puts on the album. Only its scrypt hash is stored. N = 2^15 with r = 8 needs 32 MiB,
 // which is at Node's default maxmem, so maxmem is raised. About 60 ms on a laptop core, a few times that on a 512 MB Lambda.
-// Tries are counted per bucket and account (maxTries, then a lockout), and per account across all buckets (dailyFailures
-// wrong codes in any rolling 24 hours).
-export const LOCK = Object.freeze({ maxTries: 5, lockoutMs: 15 * 60 * 1000, lockoutCapMs: 24 * 3600 * 1000, unlockMs: 60 * 60 * 1000, dailyFailures: 20, dayMs: 24 * 3600 * 1000, N: 2 ** 15, r: 8, p: 1, keyLength: 32 });
+// Tries are counted per bucket and account (maxTries, then a lockout), per account across all buckets (dailyFailures
+// wrong codes in any rolling 24 hours), and per bucket from every account but the one that set the code (sharedFailures).
+// A refusal caused only by tries started within freshMs may still be given back, so it answers busy instead.
+export const LOCK = Object.freeze({ maxTries: 5, lockoutMs: 15 * 60 * 1000, lockoutCapMs: 24 * 3600 * 1000, unlockMs: 60 * 60 * 1000, dailyFailures: 20, sharedFailures: 10, freshMs: 10 * 1000, dayMs: 24 * 3600 * 1000, N: 2 ** 15, r: 8, p: 1, keyLength: 32 });
 export const validCode = value => typeof value === 'string' && /^[0-9]{4}$/.test(value);
 // 15 minutes, doubling with every lockout in a row, at most a day.
 export const lockoutMs = lockouts => Math.min(LOCK.lockoutMs * 2 ** Math.min(lockouts || 0, 20), LOCK.lockoutCapMs);

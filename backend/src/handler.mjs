@@ -27,11 +27,11 @@ const pageArgs = query => {
   return { limit, cursor: query.cursor };
 };
 // Routes a main admin can still use while a bucket is frozen. Everyone else gets the friendly message.
-const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore|POST \/deleted\/restore-all)$/;
+const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore)$/;
 // While an album has a code, owners and admins need an unlock token for everything under these: photo lists, image and
 // thumbnail URLs, owner deletes, deleted-photo lists and restores. Guests are never asked. Restore-all is the exception:
 // an admin can always bring every deleted photo back, and it answers with counts only.
-const LOCKED_ROUTE = /^\/(?:photos|deleted)(?:\/|$)/, RESTORE_ALL = '/deleted/restore-all';
+const LOCKED_ROUTE = /^\/(?:photos|deleted)(?:\/|$)/, RESTORE_ALL = '/deleted/restore-all', RESTORE_ALL_MS = 20 * 1000; // the API times out at 29 s
 
 export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000 }) {
   async function authenticate(headers) {
@@ -64,7 +64,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     return {
       ...publicMeta(m), usedBytes: c.usedBytes, limitBytes: m.limitBytes, limitGb: m.limitGb, photoCount: c.photoCount, backupBytes: c.backupBytes, frozen: Boolean(m.frozen), showUploaderNames: namesShown(m), expired: expired(m), canFreeze: Boolean(a.isAdmin), canAdmin: Boolean(a.isAdmin),
       locked: Boolean(m.lock), lockedOutUntil, // the caller's own lockout only; never the hash, email, reset or anyone else's tries
-      canUnlock: a.role === 'owner' && !a.isAdmin && (m.owners || []).includes(a.uid), // keypad, or "Locked by owner"
+      canUnlock: mayUseCode(a, m), // keypad, or "Locked by owner"
       ...(a.isAdmin ? { owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : {}),
     };
   };
@@ -227,25 +227,32 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   // ---------- album lock ----------
   const notLocked = () => new HttpError(409, 'This album has no code.', 'NOT_LOCKED');
   const lockChanged = () => new HttpError(409, 'The album code just changed. Try again.', 'LOCK_CHANGED');
+  const ownerOnly = () => new HttpError(403, 'Only the album owner can use its code.', 'OWNER_ONLY');
   const lockedOut = until => { const seconds = Math.max(1, Math.ceil((until - now()) / 1000)); return Object.assign(new HttpError(429, 'Too many wrong codes. Try again later.', 'ALBUM_LOCKED_OUT', String(seconds)), { extra: { retryAfter: seconds, lockedOutUntil: until } }); };
-  const tryRules = () => ({ now: now(), maxTries: LOCK.maxTries, lockoutFor: lockoutMs, daily: LOCK.dailyFailures, dayMs: LOCK.dayMs });
+  const tryRules = () => ({ now: now(), maxTries: LOCK.maxTries, lockoutFor: lockoutMs, daily: LOCK.dailyFailures, shared: LOCK.sharedFailures, dayMs: LOCK.dayMs, freshMs: LOCK.freshMs });
   const unlockFor = (a, bid, lock) => signUnlockToken(secret, { bucketId: bid, uid: a.uid, version: lock.version, hash: lock.hash }, now());
   const unlocked = (a, meta, headers) => verifyUnlockToken(secret, headers['x-album-unlock'], { bucketId: meta.bucketId, uid: a.uid, version: meta.lock.version, hash: meta.lock.hash }, now());
-  // Only the caller's own counters: what other accounts tried, or that the owner just unlocked, is not shown to anyone.
+  // Who may use a code: owners listed when it was set (lock.owners), never platform admins, and only while still listed.
+  // With no code yet, any listed owner who is not an admin may set one.
+  const listed = (a, m) => a.role === 'owner' && !a.isAdmin && (m.owners || []).includes(a.uid);
+  const mayUseCode = (a, m) => listed(a, m) && (!m.lock || m.lock.owners?.[a.uid] !== undefined);
+  // Only the caller's own counters, and the bucket's ceiling unless they set the code. The ceiling counts wrong codes and
+  // is never reset by a success, so it says nothing about anyone unlocking.
   async function myLockout(a, m) {
-    if (!m.lock || a.role !== 'owner' || a.isAdmin) return null;
-    const { tries, budget } = await store.getLockState(m.bucketId, a.uid), t = now();
-    const live = (budget?.spent || []).filter(e => Number(e.slice(0, 13)) > t - LOCK.dayMs).sort();
-    const until = Math.max(tries?.lockedUntil || 0, live.length >= LOCK.dailyFailures ? Number(live[0].slice(0, 13)) + LOCK.dayMs : 0);
+    if (!m.lock || !mayUseCode(a, m)) return null;
+    const t = now(), capped = a.uid !== m.lock.setBy, { tries, budget, ceiling } = await store.getLockState(m.bucketId, a.uid, { ceiling: capped });
+    const full = (item, max) => { const live = (item?.spent || []).filter(e => Number(e.slice(0, 13)) > t - LOCK.dayMs).sort(); return live.length >= max ? Number(live[0].slice(0, 13)) + LOCK.dayMs : 0; };
+    const until = Math.max(tries?.lockedUntil || 0, full(budget, LOCK.dailyFailures), capped ? full(ceiling, LOCK.sharedFailures) : 0);
     return until > t ? until : null;
   }
-  // Spends one of the caller's tries, then checks the code against the hash that try was spent on. Returns that lock and
-  // the spent entry when right, so the caller's counter can start over.
+  // Spends one of the caller's tries, then checks the code against the hash that try was spent on. Returns the spent try
+  // (lock, entry) when right, so it can be given back.
   async function proveCode(a, bid, code) {
     let spent;
     try { spent = await store.spendLockTry(bid, a.uid, tryRules()); }
     catch (error) {
       if (error.reason === 'unlocked') throw notLocked();
+      if (error.reason === 'notEligible') throw ownerOnly();
       if (error.reason === 'lockedOut') throw lockedOut(error.lockedUntil);
       throw error;
     }
@@ -253,42 +260,49 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (spent.lockedUntil) throw lockedOut(spent.lockedUntil);
     throw Object.assign(new HttpError(403, 'That code is not right.', 'WRONG_CODE'), { extra: { triesLeft: spent.triesLeft } });
   }
-  // A write that failed its condition may still have been ours (an ambiguous answer retried): read again, and if the
-  // state we wanted is already there, that is success.
-  async function lockWrite(bid, write, done) {
+  // A write that failed its condition may still have been ours (an ambiguous answer retried): read again, and if exactly
+  // the state we wrote is there, that is success. Otherwise the code changed under us: the caller knew the old code, so
+  // their try is given back either way.
+  async function lockWrite(a, bid, spent, write, done) {
     try { await write(); }
     catch (error) {
       if (!error.conflict) throw error;
       const current = (await store.getMeta(bid, { consistent: true }))?.lock;
-      if (!await done(current)) throw lockChanged();
+      if (!done(current)) { await store.clearLockTry(bid, a.uid, spent); throw lockChanged(); }
     }
+    await store.clearLockTry(bid, a.uid, spent);
   }
-  // Only owners who are not platform admins hold the code: admins are refused on all four routes, even when listed as
-  // owners, and keep every route that shows no photos.
   async function lockRoute(a, meta, action, body) {
     needHost(a);
     const bid = meta.bucketId;
-    if (a.isAdmin) throw new HttpError(403, 'Only the album owner can use its code.', 'OWNER_ONLY');
+    // Refused before any try is spent: admins always, and owners added after the code was set.
+    if (a.isAdmin || (action !== '' && meta.lock && !mayUseCode(a, meta))) throw ownerOnly();
     if (!validCode(body.code) || (action === 'change' && !validCode(body.newCode))) throw new HttpError(400, 'The album code is 4 digits.', 'INVALID_CODE');
     if (action === '') {
       if (!a.email) throw new HttpError(400, 'This account has no email address, so a forgotten code could not be reset.', 'NO_EMAIL');
-      if (meta.lock) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED');
-      // The version starts at the time it is set; tokens are also bound to the hash's random salt, so a code removed
-      // and set again never brings an old token back.
-      const stamp = now(), lock = { hash: await hashCode(body.code), version: stamp, email: a.email, setBy: a.uid, setAt: stamp };
-      try { await store.setLock(bid, lock); } catch (error) { if (error.conflict) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED'); throw error; }
-      return { locked: true, ...unlockFor(a, bid, lock) };
+      const hash = await hashCode(body.code);
+      // The owners who may use the code are the ones listed now, admins left out. Set only lands if META did not change
+      // since that list was read, so it is exact; on a change, read again.
+      for (let attempt = 0, m = meta; attempt < 3; attempt++, m = await store.getMeta(bid, { consistent: true })) {
+        if (!m || m.status === 'deleting') throw noBucket();
+        if (m.lock) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED');
+        if (!listed(a, m)) throw ownerOnly();
+        // The version starts at the time it is set; tokens are also bound to the hash's random salt.
+        const stamp = now(), owners = Object.fromEntries((m.owners || []).filter(uid => !adminUids.includes(uid)).map(uid => [uid, stamp]));
+        const lock = { hash, version: stamp, email: a.email, setBy: a.uid, setAt: stamp, owners, events: [], eventSeq: 0 };
+        try { await store.setLock(bid, lock, m.updatedAt); return { locked: true, ...unlockFor(a, bid, lock) }; }
+        catch (error) { if (!error.conflict) throw error; }
+      }
+      throw new HttpError(409, 'This changed in the meantime. Please reload and try again.', 'CONFLICT');
     }
-    const { lock, entry } = await proveCode(a, bid, body.code);
-    if (action === 'unlock') { await store.clearLockTry(bid, a.uid, entry); return unlockFor(a, bid, lock); }
+    const spent = await proveCode(a, bid, body.code), { lock } = spent;
+    if (action === 'unlock') { await store.clearLockTry(bid, a.uid, spent); return unlockFor(a, bid, lock); }
     if (action === 'change') {
       const next = { version: lock.version + 1, hash: await hashCode(body.newCode) };
-      await lockWrite(bid, () => store.changeLock(bid, lock.version, next.hash), async current => current?.version === next.version && await checkCode(body.newCode, current.hash) && Object.assign(next, current));
-      await store.clearLockTry(bid, a.uid, entry);
+      await lockWrite(a, bid, spent, () => store.changeLock(bid, lock.version, next.hash), current => current?.version === next.version && current.hash === next.hash);
       return { locked: true, ...unlockFor(a, bid, next) };
     }
-    await lockWrite(bid, () => store.removeLock(bid, lock.version), async current => !current);
-    await store.clearLockTry(bid, a.uid, entry);
+    await lockWrite(a, bid, spent, () => store.removeLock(bid, lock.version), current => !current);
     return { locked: false };
   }
 
@@ -362,14 +376,16 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       await Promise.all(items.map(p => files.touch(p.imageKey)));
       return reply(200, { queued: items.length, nextCursor: sealCursor(secret, nextCursor, scope) });
     }
-    // Brings back every restorable deleted photo, 50 records a call; pass nextCursor back until it is null. Not gated by the
-    // album code, because it answers with counts only. Each photo follows the single restore's rules (quota, backup ready),
-    // and one that cannot come back is skipped, so a repeat restores nothing twice.
+    // Brings back every restorable deleted photo, at most 50 records and about 20 seconds a call; pass nextCursor back until
+    // it is null. Not gated by the album code, because it answers with counts only. Each photo follows the single restore's
+    // rules (quota, backup ready), and one that cannot come back is skipped, so a repeat restores nothing twice. A frozen
+    // bucket is refused before the route (503 BUCKET_FROZEN), so no backup is ever copied for a restore that cannot land.
     if (method === 'POST' && rest === RESTORE_ALL) {
       needAdmin(a);
-      const scope = `restore-all:${bid}`, { items, nextCursor } = await store.listDeleted(bid, { limit: 50, cursor: openCursor(secret, body.cursor, scope) });
-      let restored = 0, skipped = 0;
-      for (const d of items) {
+      const scope = `restore-all:${bid}`, started = now();
+      let { items, nextCursor } = await store.listDeleted(bid, { limit: 50, cursor: openCursor(secret, body.cursor, scope) }), restored = 0, skipped = 0;
+      for (const [i, d] of items.entries()) {
+        if (i > 0 && now() - started >= RESTORE_ALL_MS) { nextCursor = store.deletedCursor(items[i - 1].deletedId); break; }
         try { await restorePhoto(a, meta, d.deletedId); restored += 1; }
         catch (error) { if (!(error instanceof HttpError)) throw error; skipped += 1; }
       }

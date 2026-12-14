@@ -8,9 +8,10 @@ import { createAdminSweep, createDemoSweep } from '../src/purge.mjs';
 import { ADMIN, CUSTOMER, FakeDynamo, SECRET, harness, jpeg } from './helpers.mjs';
 
 const EMAIL = 'Owner.Name@Example.COM', email = EMAIL.toLowerCase(), MIN = 60 * 1000, DAY = 24 * 60 * MIN, START = 1_800_000_000_000;
-const users = { 'customer-token': { uid: CUSTOMER, email: EMAIL }, 'admin-token': { uid: ADMIN, email: 'admin@qd.test' }, 'other-token': { uid: 'other-uid', email: 'other@example.com' }, 'plain-token': CUSTOMER };
+const users = { 'customer-token': { uid: CUSTOMER, email: EMAIL }, 'admin-token': { uid: ADMIN, email: 'admin@qd.test' }, 'other-token': { uid: 'other-uid', email: 'other@example.com' }, 'plain-token': CUSTOMER, 'third-token': { uid: 'third-uid', email: 'third@example.com' }, 'fourth-token': { uid: 'fourth-uid', email: 'fourth@example.com' } };
+const FRESH = LOCK.freshMs;
 // Every response of every test goes through this: no body may carry the hash, its parts, any stored email, or try state.
-const SECRETS = ['scrypt', email, 'admin@qd.test', 'other@example.com', '"hash"', 'setBy', 'lockouts', '"lockedUntil"', '"reset"', 'lastLockout', 'LOCKTRY', 'spent'];
+const SECRETS = ['scrypt', email, 'admin@qd.test', 'other@example.com', '"hash"', 'setBy', 'lockouts', '"lockedUntil"', '"reset"', 'lastLockout', 'LOCKTRY', 'spent', '"events"', 'eventSeq', 'owner-added', '"owners":{', 'LOCKCEILING', 'third@example.com'];
 function lockHarness(options = {}) {
   let now = START;
   const h = harness({ clock: () => now, verifyOwner: async t => { if (!users[t]) throw new Error('bad'); return users[t]; }, ...options });
@@ -26,6 +27,7 @@ function lockHarness(options = {}) {
   h.lock = id => h.meta(id)?.lock;
   h.tries = (id, uid = CUSTOMER) => h.dynamo.dump().find(i => i.pk === `BUCKET#${id}` && i.sk === `LOCKTRY#${uid}`);
   h.budget = (uid = CUSTOMER) => h.dynamo.dump().find(i => i.pk === `UID#${uid}` && i.sk === 'LOCKBUDGET');
+  h.ceiling = id => h.dynamo.dump().find(i => i.pk === `BUCKET#${id}` && i.sk === 'LOCKCEILING');
   h.countSpends = () => { let n = 0; const spend = h.store.spendLockTry; h.store.spendLockTry = async (...args) => { const out = await spend(...args); n += 1; return out; }; return () => n; };
   return h;
 }
@@ -163,7 +165,10 @@ test('five wrong codes lock out for 15 minutes, doubling up to a day; a right co
   let r = await unlock(h, id, '0000');
   assert.deepEqual([r.status, r.body.code, r.body.retryAfter, r.headers['retry-after']], [429, 'ALBUM_LOCKED_OUT', 900, '900']);
   assert.deepEqual([h.tries(id).failed, h.tries(id).lockouts, h.tries(id).lockedUntil], [0, 1, START + 15 * MIN]);
-  assert.deepEqual(h.lock(id).lastLockout, { uid: CUSTOMER, at: START }, 'kept for a notice to the owner');
+  assert.deepEqual(h.lock(id).events, [{ type: 'lockout', uid: CUSTOMER, at: START }], 'kept for a notice to the owner');
+  const busy = await unlock(h, id, '2468');
+  assert.deepEqual([busy.status, busy.body.code, busy.headers['retry-after']], [503, 'BUSY', '1'], 'a lockout seconds old may still be lifted by a parallel right code: busy, not a day');
+  h.tick(FRESH);
   assert.equal((await unlock(h, id, '2468')).body.code, 'ALBUM_LOCKED_OUT', 'not even the right code is checked while locked out');
   for (const action of ['/change', '/remove']) assert.equal((await h.call('POST', `/b/${id}/lock${action}`, { token: 'customer-token', body: { code: '2468', newCode: '1111' } })).status, 429, action);
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).body.lockedOutUntil, START + 15 * MIN);
@@ -197,9 +202,9 @@ test('tries are per account: a co-owner\'s wrong codes never lock out the owner,
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).body.lockedOutUntil, null, 'no view of anyone else\'s state');
   assert.equal((await unlock(h, id, '2468')).status, 200, 'the owner is not locked out');
   assert.deepEqual([h.tries(id, 'other-uid').lockouts, h.tries(id, 'other-uid').lockedUntil], [1, START + 15 * MIN], 'the owner\'s right code left the co-owner\'s lockout alone');
-  assert.equal((await unlock(h, id, '2468', 'other-token')).body.code, 'ALBUM_LOCKED_OUT');
+  h.tick(FRESH); assert.equal((await unlock(h, id, '2468', 'other-token')).body.code, 'ALBUM_LOCKED_OUT');
   // Partial counts too: three wrong by the co-owner stay after the owner unlocks.
-  h.tick(15 * MIN); await wrong(h, id, 3, 'other-token'); await unlock(h, id, '2468');
+  h.tick(15 * MIN - FRESH); await wrong(h, id, 3, 'other-token'); await unlock(h, id, '2468');
   assert.equal(h.tries(id, 'other-uid').failed, 3);
   r = await wrong(h, id, 2, 'other-token'); assert.equal(r.body.retryAfter, 30 * 60);
 });
@@ -231,7 +236,8 @@ for (const n of [20, 50]) {
     const answers = await Promise.all(Array.from({ length: n }, (_, i) => unlock(h, id, String(1000 + i))));
     const count = c => answers.filter(a => a.body?.code === c).length;
     assert.equal(spent(), 5, 'tries spent, so codes checked');
-    assert.equal(count('WRONG_CODE'), 4); assert.equal(count('ALBUM_LOCKED_OUT'), n - 4);
+    assert.equal(count('WRONG_CODE'), 4); assert.equal(count('ALBUM_LOCKED_OUT') + count('BUSY'), n - 4, 'the rest: locked out, or busy while the lockout is seconds old');
+    assert.ok(count('ALBUM_LOCKED_OUT') >= 1, 'the fifth wrong code itself');
     assert.deepEqual([h.tries(id).failed, h.tries(id).lockouts, h.tries(id).lockedUntil], [0, 1, START + 15 * MIN]);
     assert.equal(h.budget().spent.length, 5);
   });
@@ -241,7 +247,7 @@ test('parallel guesses on five buckets never pass the daily budget', async () =>
   const ids = []; for (let i = 0; i < 5; i++) ids.push((await lockedBucket(h, '2468')).id);
   const answers = await Promise.all(ids.flatMap(id => Array.from({ length: 10 }, (_, i) => unlock(h, id, String(1000 + i)))));
   assert.equal(spent(), 20); assert.equal(h.budget().spent.length, 20);
-  assert.ok(answers.every(a => [403, 429].includes(a.status)), JSON.stringify(answers.map(a => a.status)));
+  assert.ok(answers.every(a => [403, 429, 503].includes(a.status)), JSON.stringify(answers.map(a => a.status)));
 });
 
 // ---------- unlock token checks ----------
@@ -363,7 +369,7 @@ test('bucket deletion and its sweeps remove the lock and every try counter with 
   await wrong(h, id, 2); await wrong(h, id, 1, 'other-token');
   assert.ok(h.tries(id) && h.tries(id, 'other-uid'));
   await h.call('POST', `/b/${id}/freeze`, { token: 'admin-token', body: { frozen: true } });
-  assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} })).status, 200, 'restore-all works on a frozen bucket');
+  assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} })).body.code, 'BUCKET_FROZEN', 'restore-all waits for the bucket to be unfrozen');
   assert.equal((await unlock(h, id, '2468')).body.code, 'BUCKET_FROZEN');
   assert.equal((await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } })).status, 202, 'no code needed to delete a bucket');
   await createAdminSweep({ store: h.store, files: h.files, now: h.now })({});
@@ -407,4 +413,137 @@ test('a change or remove whose write landed but answered an error is reported as
   lose = 'REMOVE #lock';
   const removed = await h.call('POST', `/b/${id}/lock/remove`, { token: 'customer-token', body: { code: '1357' } });
   assert.deepEqual([removed.status, removed.body], [200, { locked: false }]); assert.equal(h.lock(id), undefined);
+});
+
+// ---------- fix round 2 ----------
+const retryBusy = async work => { for (let i = 0; i < 200; i++) { const r = await work(); if (r.status !== 503) return r; await new Promise(done => setTimeout(done, 1 + Math.random() * 5)); } throw new Error('still busy'); };
+test('only owners listed when the code was set may use it: one added later gets 403, spends nothing, and is recorded', async () => {
+  const h = lockHarness(), { id } = await lockedBucket(h, '2468');
+  assert.deepEqual(Object.keys(h.lock(id).owners).sort(), [CUSTOMER, 'other-uid']);
+  assert.equal((await h.call('POST', `/b/${id}/owners`, { token: 'admin-token', body: { uid: 'third-uid' } })).status, 200);
+  assert.deepEqual(h.lock(id).events, [{ type: 'owner-added-after-lock', uid: 'third-uid', at: START }]);
+  await h.call('POST', `/b/${id}/owners`, { token: 'admin-token', body: { uid: 'third-uid' } });
+  assert.equal(h.lock(id).events.length, 1, 'adding an existing owner again records nothing');
+  const view = (await h.call('GET', `/b/${id}`, { token: 'third-token' })).body;
+  assert.deepEqual([view.locked, view.canUnlock, view.lockedOutUntil], [true, false, null]);
+  for (const action of ['/unlock', '/change', '/remove']) {
+    const r = await h.call('POST', `/b/${id}/lock${action}`, { token: 'third-token', body: { code: '2468', newCode: '1111' } });
+    assert.deepEqual([r.status, r.body.code], [403, 'OWNER_ONLY'], action);
+  }
+  assert.equal(h.tries(id, 'third-uid'), undefined); assert.equal(h.budget('third-uid'), undefined); assert.equal(h.ceiling(id), undefined, 'no try spent anywhere');
+  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'third-token' })).status, 423);
+  // An admin cannot sneak an account in between reading the owners and setting: the store refuses it, also directly.
+  assert.equal((await h.store.spendLockTry(id, 'third-uid', { now: h.now(), maxTries: 5, lockoutFor: lockoutMs, daily: 20, shared: 10, dayMs: DAY, freshMs: FRESH }).catch(e => e)).reason, 'notEligible');
+  // Setting the code again takes a fresh list, and then they may use it.
+  await h.call('POST', `/b/${id}/lock/remove`, { token: 'customer-token', body: { code: '2468' } });
+  await h.call('POST', `/b/${id}/lock`, { token: 'customer-token', body: { code: '2468' } });
+  assert.equal((await h.call('GET', `/b/${id}`, { token: 'third-token' })).body.canUnlock, true);
+  assert.equal((await unlock(h, id, '2468', 'third-token')).status, 200);
+});
+test('an owner removed from the bucket loses the code, and being added again does not bring it back', async () => {
+  const h = lockHarness(), { id } = await lockedBucket(h, '2468');
+  assert.equal((await unlock(h, id, '2468', 'other-token')).status, 200);
+  await h.call('DELETE', `/b/${id}/owners/other-uid`, { token: 'admin-token' });
+  assert.equal(h.lock(id).owners['other-uid'], undefined);
+  assert.equal((await unlock(h, id, '2468', 'other-token')).body.code, 'NOT_AN_OWNER');
+  await h.call('POST', `/b/${id}/owners`, { token: 'admin-token', body: { uid: 'other-uid' } });
+  assert.equal((await unlock(h, id, '2468', 'other-token')).body.code, 'OWNER_ONLY');
+  assert.equal((await h.call('GET', `/b/${id}`, { token: 'other-token' })).body.canUnlock, false);
+  assert.deepEqual(h.lock(id).events.map(e => [e.type, e.uid]), [['owner-added-after-lock', 'other-uid']]);
+  // Removing an owner of an album with no code still works as before.
+  const plain = (await h.createBucket({ owners: [CUSTOMER, 'other-uid'] })).body.id;
+  assert.equal((await h.call('DELETE', `/b/${plain}/owners/other-uid`, { token: 'admin-token' })).status, 200);
+});
+test('a code set while an owner is being added or removed lists exactly the owners at that moment', async () => {
+  const h = lockHarness(), id = (await h.createBucket({ owners: [CUSTOMER, 'other-uid'] })).body.id;
+  // META changes between the handler reading the owners and setting the code: the set reads again.
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && command.input.UpdateExpression === 'SET #lock = :lock') { once = false; await h.store.removeOwner(id, 'other-uid', h.now() + 1); }
+    return send(command);
+  };
+  assert.equal((await h.call('POST', `/b/${id}/lock`, { token: 'customer-token', body: { code: '2468' } })).status, 200);
+  assert.deepEqual(Object.keys(h.lock(id).owners), [CUSTOMER]);
+});
+test('a bucket takes at most 10 wrong codes a day from all accounts but the one that set it; success never resets that', async () => {
+  const h = lockHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER, 'other-uid', 'third-uid', 'fourth-uid']);
+  await wrong(h, id, 5, 'other-token');
+  assert.equal((await unlock(h, id, '2468', 'other-token')).status, 503, 'fresh lockout'); h.tick(FRESH);
+  assert.equal((await unlock(h, id, '2468', 'third-token')).status, 200, 'a right code from another account');
+  await wrong(h, id, 4, 'third-token');
+  assert.equal((await unlock(h, id, '2468', 'third-token')).status, 200, 'resets third\'s own counter only');
+  assert.equal(h.ceiling(id).spent.length, 9, 'success gave back only its own entries');
+  let r = await unlock(h, id, '0000', 'third-token'); // tenth
+  assert.deepEqual([r.status, r.body.triesLeft], [403, 0]);
+  h.tick(FRESH);
+  for (const token of ['third-token', 'fourth-token']) {
+    r = await unlock(h, id, '2468', token);
+    assert.deepEqual([r.status, r.body.code], [429, 'ALBUM_LOCKED_OUT'], token); assert.equal(r.body.lockedOutUntil, START + DAY);
+  }
+  assert.equal((await h.call('GET', `/b/${id}`, { token: 'fourth-token' })).body.lockedOutUntil, START + DAY);
+  // The account that set the code is limited only by its own counters, and its tries never fill the ceiling.
+  assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).body.lockedOutUntil, null);
+  await wrong(h, id, 3); assert.equal((await unlock(h, id, '2468')).status, 200);
+  assert.equal(h.ceiling(id).spent.length, 10);
+  assert.equal((await unlock(h, id, '2468', 'fourth-token')).body.code, 'ALBUM_LOCKED_OUT', 'the setter\'s success reset nothing');
+  h.tick(DAY - FRESH);
+  assert.equal((await unlock(h, id, '2468', 'fourth-token')).status, 200, 'a day after the first wrong code');
+});
+test('a right code gives back only its own entry: right codes elsewhere never refund earlier wrong codes', async () => {
+  const h = lockHarness(), x = await lockedBucket(h, '1111'), y = await lockedBucket(h, '2222');
+  await wrong(h, y.id, 4);
+  assert.equal(h.budget().spent.length, 4);
+  for (let i = 0; i < 5; i++) assert.equal((await unlock(h, x.id, '1111')).status, 200);
+  await h.call('POST', `/b/${x.id}/lock/change`, { token: 'customer-token', body: { code: '1111', newCode: '1111' } });
+  await h.call('POST', `/b/${x.id}/lock/remove`, { token: 'customer-token', body: { code: '1111' } });
+  assert.equal(h.budget().spent.length, 4, 'still the four wrong codes on Y');
+  assert.equal(h.tries(y.id).failed, 4);
+});
+test('a code changed between reading the lock and spending the try is caught by the version check in the try', async () => {
+  const h = lockHarness(), { id } = await lockedBucket(h, '2468'), newer = await hashCode('1357');
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && command.constructor.name === 'TransactWriteCommand') { once = false; const meta = h.meta(id); h.dynamo.put({ ...meta, lock: { ...meta.lock, hash: newer, version: meta.lock.version + 1 } }); }
+    return send(command);
+  };
+  const r = await unlock(h, id, '2468');
+  assert.deepEqual([r.status, r.body.code], [403, 'WRONG_CODE'], 'the old code is checked against the new hash, not the one read before');
+});
+test('30 parallel right codes from one account are never told to wait', async () => {
+  const h = lockHarness({ dynamo: new FakeDynamo({ latency: () => Math.random() * 3 }) }), { id } = await lockedBucket(h, '2468');
+  const answers = await Promise.all(Array.from({ length: 30 }, () => retryBusy(() => unlock(h, id, '2468'))));
+  assert.deepEqual([...new Set(answers.map(a => a.status))], [200], JSON.stringify(answers.map(a => a.body.code)));
+  assert.equal(h.budget().spent.length, 0); assert.equal(h.tries(id), undefined);
+});
+test('a change that lost to another change is LOCK_CHANGED, even with the same new code, and the try is given back', async () => {
+  const h = lockHarness(), { id } = await lockedBucket(h, '2468'), theirs = await hashCode('1357');
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && command.input.UpdateExpression?.startsWith('SET #lock.#hash')) { once = false; const meta = h.meta(id); h.dynamo.put({ ...meta, lock: { ...meta.lock, hash: theirs, version: meta.lock.version + 1 } }); }
+    return send(command);
+  };
+  const r = await h.call('POST', `/b/${id}/lock/change`, { token: 'customer-token', body: { code: '2468', newCode: '1357' } });
+  assert.deepEqual([r.status, r.body.code], [409, 'LOCK_CHANGED']);
+  assert.equal(h.lock(id).hash, theirs, 'the other change stands');
+  assert.equal(h.budget().spent.length, 0, 'the old code was right: its try is given back'); assert.equal(h.tries(id), undefined);
+});
+test('restore-all stops after about 20 seconds and returns a cursor for the rest', async () => {
+  const h = lockHarness(), { id, guest } = await lockedBucket(h, '2468'), key = (await unlock(h, id, '2468')).body.unlockToken;
+  for (let i = 0; i < 10; i++) { const s = await photo(h, id, guest, `t${i}`); await backUp(h, s.imageKey); await h.call('DELETE', `/b/${id}/photos/t${i}`, { token: 'customer-token', unlock: key }); }
+  const copy = h.files.restoreFromBackup; h.files.restoreFromBackup = async (...args) => { h.tick(3000); return copy(...args); };
+  const first = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} });
+  assert.deepEqual([first.body.restored, first.body.skipped], [7, 0]); assert.ok(first.body.nextCursor);
+  const rest = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: { cursor: first.body.nextCursor } });
+  assert.deepEqual([rest.body.restored, rest.body.skipped, rest.body.nextCursor], [3, 0, null]);
+});
+test('restore-all on a frozen bucket is refused before any backup is copied', async () => {
+  const h = lockHarness(), { id, guest } = await lockedBucket(h, '2468'), key = (await unlock(h, id, '2468')).body.unlockToken;
+  const p = await photo(h, id, guest, 'f1'); await backUp(h, p.imageKey);
+  await h.call('DELETE', `/b/${id}/photos/f1`, { token: 'customer-token', unlock: key });
+  await h.call('POST', `/b/${id}/freeze`, { token: 'admin-token', body: { frozen: true } });
+  const versions = () => h.files.photos.get(p.imageKey).length, before = versions();
+  for (let i = 0; i < 3; i++) assert.deepEqual(Object.values((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} })).body).slice(1), ['BUCKET_FROZEN']);
+  assert.equal(versions(), before, 'no S3 copy');
+  await h.call('POST', `/b/${id}/freeze`, { token: 'admin-token', body: { frozen: false } });
+  assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} })).body.restored, 1);
 });

@@ -129,6 +129,8 @@ async function thumbnailFor(token, bucketId, photo, owner) {
   thumbnails.set(key, blob);
   return blob;
 }
+// Dropped when the album re-locks so no thumbnail outlives the unlock.
+export const clearPhotoCache = () => thumbnails.clear();
 const PAGE_SIZE = 100;
 const pageOf = (api, bucketId, cursor, order = 'newest') => api('GET', `/b/${validId(bucketId)}/photos`, { query: { limit: PAGE_SIZE, order: order === 'oldest' ? 'oldest' : 'newest', ...(cursor ? { cursor } : {}) } }).then(r => Array.isArray(r) ? { items: r, nextCursor: null } : { items: r.items || [], nextCursor: r.nextCursor || null, ...(Number.isInteger(r.total) ? { total: r.total } : {}) });
 const allOf = (api, bucketId, contributor) => allPages(cursor => api('GET', `/b/${validId(bucketId)}/photos`, { query: { limit: 200, ...(contributor ? { contributor } : {}), ...cursor } }));
@@ -170,6 +172,7 @@ export function ownerAdapterApi(user) {
     async setLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock`, { body: { code } }); rememberUnlock(id, r); return r; },
     async changeLock(bucketId, code, newCode) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/change`, { body: { code, newCode } }); rememberUnlock(id, r); return r; },
     async removeLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/remove`, { body: { code } }); forgetUnlock(id); return r; },
+    clearPhotoCache,
     hasUnlock: bucketId => Boolean(unlockTokenFor(validId(bucketId))),
     update: (bucketId, input) => api('PATCH', `/b/${validId(bucketId)}`, { body: { ...details(input), ...(typeof input?.showUploaderNames === 'boolean' ? { showUploaderNames: input.showUploaderNames } : {}), ...(typeof input?.cardShowsDetails === 'boolean' ? { cardShowsDetails: input.cardShowsDetails } : {}), ...(typeof input?.guestShowsDetails === 'boolean' ? { guestShowsDetails: input.guestShowsDetails } : {}) } }),
     // Main admin only (the server refuses anyone else): pause or resume the whole event.

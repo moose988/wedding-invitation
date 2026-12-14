@@ -36,7 +36,7 @@ export function showPasscode({ unlock, lockedOutUntil = 0, root = document.getEl
     screen.innerHTML = `<div class="pb-lock-panel"><button type="button" class="pb-lock-lang" id="lockLang"></button>
       <h1 id="lockTitle"></h1><p class="pb-lock-hint" id="lockHint"></p>
       <div class="pb-lock-dots" id="lockDots" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-      <p class="pb-lock-msg" id="lockMsg" role="alert"></p><p class="pb-lock-timer" id="lockTimer" aria-hidden="true"></p><p class="pb-visually-hidden" id="lockLive" role="status" aria-live="polite"></p>
+      <p class="pb-lock-msg" id="lockMsg"></p><p class="pb-lock-timer" id="lockTimer" aria-hidden="true"></p><p class="pb-visually-hidden" id="lockLive" role="status" aria-live="polite"></p>
       <div class="pb-lock-pad" dir="ltr" id="lockPad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => `<button type="button" class="pb-lock-key" data-digit="${d}">${d}</button>`).join('')}<span aria-hidden="true"></span><button type="button" class="pb-lock-key" data-digit="0">0</button><button type="button" class="pb-lock-key pb-lock-del" id="lockDel">⌫</button></div>
       <button type="button" class="pb-lock-forgot" id="forgotCodeButton"${FORGOT_CODE_ENABLED ? '' : ' hidden'}></button></div>`;
     const $ = id => screen.querySelector('#' + id), keys = () => [...screen.querySelectorAll('button:not([hidden])')];
@@ -80,11 +80,11 @@ export function showPasscode({ unlock, lockedOutUntil = 0, root = document.getEl
         if (error?.code === 'WRONG_CODE') {
           tries = Number.isInteger(error.triesLeft) ? error.triesLeft : null;
           const text = tries === null ? t().wrongNoCount : t().wrong(tries);
-          setMessage(text, 'error'); live(text); paintState();
+          setMessage(text, 'error'); live(text); paintState(); focusFirst();
           screen.classList.remove('is-shaking'); void screen.offsetWidth; screen.classList.add('is-shaking');
           return;
         }
-        setMessage(error?.network ? t().network : t().generic, 'error'); paintState(); return;
+        const text = error?.network ? t().network : t().generic; setMessage(text, 'error'); live(text); paintState(); focusFirst(); return;
       }
       finish();
     }

@@ -57,6 +57,8 @@ async function boot() {
       adapter = guardLock(await createOwnerAdapter(user)); const id = new URLSearchParams(location.search).get('bucket');
       bucket = await adapter.get(validId(id));
       // A locked album shows the passcode screen instead of the gallery until the owner enters the code.
+      // Platform admins can never unlock (the server answers 403 OWNER_ONLY), so they get a calm explanation, never the keypad.
+      if (bucket.locked && bucket.canAdmin) { showAdminLocked(); return; }
       if (bucket.locked && adapter.hasUnlock && !adapter.hasUnlock(bucket.id)) { await requestUnlock(bucket.lockedOutUntil); bucket = await adapter.get(bucket.id); }
     } else {
       const info = readGuestUrl(location.href); adapter = await createGuestAdapter(info); bucket = await adapter.open(info);
@@ -97,19 +99,38 @@ function guardLock(base) {
   for (const name of PHOTO_CALLS) {
     if (typeof base[name] !== 'function') continue;
     guarded[name] = async (...args) => {
-      try { return await base[name](...args); }
+      const epoch = lockEpoch;
+      try {
+        const result = await base[name](...args);
+        // A photo that arrives after the album re-locked is dropped, never drawn.
+        if (epoch !== lockEpoch && (name === 'thumbnail' || name === 'image')) throw Object.assign(new Error('This album is locked. Enter the album code to continue.'), { code: 'ALBUM_LOCKED', stale: true });
+        return result;
+      }
       catch (error) {
-        if (error?.code !== 'ALBUM_LOCKED') throw error;
+        if (error?.code !== 'ALBUM_LOCKED' || error.stale) throw error;
+        if (bucket?.canAdmin) { showAdminLocked(); throw error; }
         hideGalleryForLock();
-        if (!lockPromise) void requestUnlock().then(() => { gallerySignature = ''; return refreshGallery(); });
+        if (!lockPromise) {
+          // One bucket read (no loop) so a running lockout shows its countdown at once.
+          let current = null; try { current = await base.get(bucket.id); } catch { /* the keypad still works without the countdown; the server answers 429 itself */ }
+          if (!lockPromise) void requestUnlock(current?.lockedOutUntil).then(() => { gallerySignature = ''; return refreshGallery(); });
+        }
         throw error;
       }
     };
   }
   return guarded;
 }
+let lockEpoch = 0, adminLockedView = false;
+function showAdminLocked() {
+  adminLockedView = true; lockEpoch += 1; revokeGallery(); viewerCache.clear(); adapter?.clearPhotoCache?.();
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  app.setAttribute('aria-busy', 'false');
+  app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><h1 dir="auto">${h(bucket.name)}</h1><strong lang="en">Locked by owner</strong><p lang="en">The owner of this album protects it with a private code. Only the owner can unlock it, so photos are not shown here. Ask the owner to open the album if you need access.</p><strong lang="ar" dir="rtl">الألبوم مقفل من قبل المالك</strong><p lang="ar" dir="rtl">يحمي مالك هذا الألبوم الصور برمز خاص. المالك وحده يستطيع فتحه، لذلك لا تظهر الصور هنا. اطلب من المالك فتح الألبوم إذا احتجت إلى الوصول.</p></div>`;
+}
 function hideGalleryForLock() {
   if (disposed) return;
+  lockEpoch += 1; viewerCache.clear(); adapter?.clearPhotoCache?.();
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   thumbQueue?.clear(); revokeGallery(); photos = []; gallerySignature = '';
   const gallery = $('#gallery'); if (gallery) gallery.innerHTML = '';
@@ -140,7 +161,7 @@ const timeLabel = ms => { try { return new Intl.DateTimeFormat(undefined, { day:
 // Every sixth tick (30 s) it also re-reads the bucket for the storage line, so a filling bucket is noticed in time.
 let refreshTicks = 0;
 function autoRefresh() {
-  if (disposed || lockPromise || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+  if (disposed || lockPromise || adminLockedView || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
   void refreshGallery(true);
   if (++refreshTicks % 6 === 0) void adapter.get(bucket.id).then(current => { if (disposed) return; bucket = current; syncDetails(); }).catch(() => { /* next tick */ });
 }
@@ -156,7 +177,7 @@ function paintUsage() {
 async function refreshGallery(quiet = false) {
   if (disposed) return;
   if (owner && bucket.frozen) { $('#galleryState').hidden = false; $('#galleryState').textContent = 'Everything is paused. Resume everything to see the photos.'; $('#gallery').innerHTML = ''; return; }
-  if (lockPromise) return;
+  if (lockPromise || adminLockedView) return;
   if (refreshing) { pendingRefresh = true; return; } refreshing = true;
   try {
     let next;

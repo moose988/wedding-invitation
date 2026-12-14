@@ -24,6 +24,7 @@ export function createLru(max = 300) {
   return {
     get(key) { if (!map.has(key)) return undefined; const value = map.get(key); map.delete(key); map.set(key, value); return value; },
     set(key, value) { map.delete(key); map.set(key, value); while (map.size > max) map.delete(map.keys().next().value); },
+    clear() { map.clear(); },
     has: key => map.has(key), get size() { return map.size; },
   };
 }

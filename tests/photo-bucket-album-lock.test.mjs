@@ -93,3 +93,11 @@ test('passcode screen source: flag off, no storage or logging of digits, reduced
   const css = await readFile(new URL('../photo-bucket/styles.css', import.meta.url), 'utf8');
   assert.match(css, /prefers-reduced-motion:no-preference\)\s*\{\s*\.pb-lock\.is-shaking/);
 });
+
+test('dev proxy forwards x-album-unlock; admins get a locked page, never the keypad', async () => {
+  const dev = await readFile(new URL('../scripts/dev-server.mjs', import.meta.url), 'utf8');
+  assert.match(dev, /"content-length", "x-album-unlock"/);
+  const app = await readFile(new URL('../photo-bucket/app.js', import.meta.url), 'utf8');
+  assert.match(app, /if \(bucket\.locked && bucket\.canAdmin\) \{ showAdminLocked\(\); return; \}/);
+  assert.match(app, /adapter\?\.clearPhotoCache\?\.\(\)/);
+});

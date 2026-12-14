@@ -13,7 +13,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./dashboard.css" />
-    <link rel="stylesheet" href="./dashboard-login.css?v=20261002-celebration-login-2" />
+    <link rel="stylesheet" href="./dashboard-login.css?v=20261214-forgot-password-1" />
     <link rel="stylesheet" href="./admin-login.css?v=20261029-2" />
   <link rel="stylesheet" href="./skeleton.css?v=1"></head>
   <body class="dashboard-body planner-login-page admin-login-page">
@@ -88,6 +88,14 @@
                 </span>
               </label>
 
+              <button
+                class="planner-login__forgot"
+                type="button"
+                id="forgotPasswordLink"
+                aria-controls="resetPanel"
+                aria-expanded="false"
+              >Forgot password?</button>
+
               <button class="planner-login__submit" type="submit" id="loginSubmitButton">
                 <span id="loginSubmitLabel">Sign in</span>
                 <svg class="planner-login__spinner" viewBox="0 0 24 24" aria-hidden="true" focusable="false" hidden>
@@ -98,6 +106,25 @@
                 </svg>
               </button>
             </form>
+
+            <section class="planner-login__reset" id="resetPanel" aria-labelledby="resetTitle" hidden>
+              <h3 id="resetTitle">Reset your password</h3>
+              <p id="resetDescription">Enter your email and we will send you a link to choose a new password.</p>
+              <form class="planner-login__form planner-login__reset-form" id="resetForm" novalidate>
+                <label class="planner-login__field" for="resetEmail">
+                  <span id="resetEmailLabel">Email</span>
+                  <input id="resetEmail" name="resetEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" required />
+                </label>
+                <button class="planner-login__submit" type="submit" id="resetSendButton">
+                  <span id="resetSendLabel">Send reset link</span>
+                </button>
+              </form>
+              <p class="planner-login__status planner-login__reset-status" id="resetStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+              <div class="planner-login__reset-links">
+                <button class="planner-login__link-button" type="button" id="resetBackButton">Back to sign in</button>
+                <a class="planner-login__link-button" id="resetSupportLink" data-reset-support href="https://wa.me/971504611123" target="_blank" rel="noopener noreferrer">Still stuck? Message us</a>
+              </div>
+            </section>
 
             <p class="planner-login__status" id="authStatus" role="status" aria-live="polite" aria-atomic="true"></p>
             <div class="planner-login__card-footer">
@@ -113,6 +140,6 @@
       </div>
     </main>
 
-    <script type="module" src="./dashboard-login.js?v=20261029-customer-recovery-2"></script>
+    <script type="module" src="./dashboard-login.js?v=20261214-forgot-password-1"></script>
   <script type="module" src="./action-feedback.js"></script></body>
 </html>

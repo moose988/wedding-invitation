@@ -1,6 +1,7 @@
 import {
   initFirebase,
   isFirebaseConfigured,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
 } from "./firebase-config.js";
 import {
@@ -11,7 +12,8 @@ import {
 import * as accountApi from "./firebase-config.js";
 import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
-import { passwordRecoveryUrl, shouldShowRecovery } from "./login-recovery.js?v=2";
+import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
+import { RESET_COPY, cooldownRemainingMs, pickResetLanguage, requestPasswordReset } from "./password-reset.js";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -34,19 +36,16 @@ const elements = {
 let services = null;
 let servicesReady = Promise.resolve(false);
 let isRedirecting = false;
-let credentialFailures = 0;
+const RESET_SENT_KEY = "qd:password-reset:last-sent";
+let resetTimer = 0;
+let resetBusy = false;
+let resetLang = "en";
 
 init();
 
 function init() {
   elements.passwordToggle?.addEventListener("click", togglePasswordVisibility);
-  const recoveryLink = document.querySelector("[data-customer-recovery-link]");
-  const emailInput = document.getElementById("loginEmail");
-  if (recoveryLink && emailInput) {
-    const updateRecoveryLink = () => { recoveryLink.href = passwordRecoveryUrl(emailInput.value); };
-    emailInput.addEventListener("input", updateRecoveryLink);
-    updateRecoveryLink();
-  }
+  initPasswordReset();
   elements.loginForm?.addEventListener("submit", handleLogin);
 
   if (!isFirebaseConfigured()) {
@@ -112,12 +111,6 @@ async function handleLogin(event) {
   } catch (error) {
     console.error(error);
     elements.authStatus.textContent = "Sign-in failed. Please check your email and password.";
-    const recovery = document.getElementById("customerPasswordRecovery");
-    if (recovery) {
-      const result = shouldShowRecovery(credentialFailures, error?.code);
-      credentialFailures = result.failures;
-      if (result.visible) recovery.hidden = false;
-    }
   } finally {
     if (!isRedirecting) {
       setSubmitLoading(false);
@@ -182,4 +175,96 @@ async function redirectAfterLogin() {
     }
   }
   window.location.replace(services.isAdmin ? "./all-events.html" : "./customer-events.html");
+}
+
+function readLastSent() {
+  try { return Number(sessionStorage.getItem(RESET_SENT_KEY)) || 0; } catch { return 0; }
+}
+
+function initPasswordReset() {
+  const link = document.getElementById("forgotPasswordLink");
+  const panel = document.getElementById("resetPanel");
+  const form = document.getElementById("resetForm");
+  if (!link || !panel || !form) return;
+  let stored = "";
+  try { stored = localStorage.getItem("qd-templates-lang") || ""; } catch { /* storage may be blocked */ }
+  resetLang = pickResetLanguage({ query: params.get("lang"), stored, browser: navigator.language });
+  const copy = RESET_COPY[resetLang];
+  panel.lang = resetLang;
+  panel.dir = resetLang === "ar" ? "rtl" : "ltr";
+  link.textContent = copy.link;
+  if (resetLang === "ar") { link.lang = "ar"; link.dir = "rtl"; }
+  document.getElementById("resetTitle").textContent = copy.title;
+  document.getElementById("resetDescription").textContent = copy.description;
+  document.getElementById("resetEmailLabel").textContent = copy.emailLabel;
+  document.getElementById("resetBackButton").textContent = copy.back;
+  const support = document.getElementById("resetSupportLink");
+  support.textContent = copy.stuck;
+  const emailInput = document.getElementById("loginEmail");
+  const resetEmail = document.getElementById("resetEmail");
+  const updateSupport = () => { support.href = passwordRecoveryUrl(resetEmail.value); };
+  resetEmail.addEventListener("input", updateSupport);
+
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    elements.loginForm.hidden = open;
+    elements.authStatus.hidden = open;
+    link.setAttribute("aria-expanded", String(open));
+    if (open) {
+      resetEmail.value = emailInput.value.trim();
+      updateSupport();
+      renderResetButton();
+      resetEmail.focus();
+    } else {
+      emailInput.value = resetEmail.value.trim() || emailInput.value;
+      link.focus();
+    }
+  };
+  link.addEventListener("click", () => setOpen(true));
+  document.getElementById("resetBackButton").addEventListener("click", () => setOpen(false));
+  form.addEventListener("submit", handleResetSubmit);
+}
+
+function renderResetButton() {
+  const button = document.getElementById("resetSendButton");
+  const label = document.getElementById("resetSendLabel");
+  const copy = RESET_COPY[resetLang];
+  window.clearTimeout(resetTimer);
+  if (resetBusy) {
+    button.disabled = true;
+    label.textContent = copy.sending;
+    return;
+  }
+  const remaining = cooldownRemainingMs(readLastSent(), Date.now());
+  button.disabled = remaining > 0;
+  label.textContent = remaining > 0 ? copy.wait.replace("{s}", String(Math.ceil(remaining / 1000))) : copy.send;
+  if (remaining > 0) resetTimer = window.setTimeout(renderResetButton, 1000);
+}
+
+async function handleResetSubmit(event) {
+  event.preventDefault();
+  if (resetBusy) return;
+  const status = document.getElementById("resetStatus");
+  if (!services?.auth) {
+    status.dataset.tone = "error";
+    status.textContent = RESET_COPY[resetLang].generic;
+    return;
+  }
+  resetBusy = true;
+  renderResetButton();
+  const result = await requestPasswordReset({
+    sendPasswordResetEmail,
+    auth: services.auth,
+    email: document.getElementById("resetEmail").value,
+    origin: window.location.origin,
+    lang: resetLang,
+    lastSentAt: readLastSent(),
+  });
+  resetBusy = false;
+  if (result.cooldownMs > 0 && result.status !== "cooldown") {
+    try { sessionStorage.setItem(RESET_SENT_KEY, String(Date.now())); } catch { /* cooldown still applies for this page view */ }
+  }
+  status.dataset.tone = result.status === "sent" ? "ok" : "error";
+  status.textContent = result.message;
+  renderResetButton();
 }

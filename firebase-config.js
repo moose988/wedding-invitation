@@ -10,6 +10,7 @@ import {
   connectAuthEmulator,
   createUserWithEmailAndPassword,
   sendEmailVerification,
+  sendPasswordResetEmail,
   reload,
   initializeAuth,
   onAuthStateChanged,
@@ -176,6 +177,7 @@ export {
   where,
   writeBatch,
   sendEmailVerification,
+  sendPasswordResetEmail,
   reload,
 };
 

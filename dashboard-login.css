@@ -811,3 +811,54 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Forgot password link and in-page reset panel */
+.planner-login__forgot,
+.planner-login__link-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--login-emerald);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.planner-login__forgot {
+  justify-self: start;
+  margin: -8px 0 -6px;
+  box-sizing: border-box;
+  height: 44px;
+  padding-inline: 0;
+}
+
+.planner-login__forgot:focus-visible,
+.planner-login__link-button:focus-visible {
+  outline: 2px solid var(--login-emerald);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.planner-login__reset[hidden] { display: none; }
+
+.planner-login__reset h3 {
+  margin: 28px 0 8px;
+  color: var(--login-ink);
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.planner-login__reset p { margin: 0; color: var(--login-muted); font-size: 14px; line-height: 1.6; }
+.planner-login__reset .planner-login__reset-form { margin-top: 20px; }
+.planner-login__reset .planner-login__reset-status { margin-top: 12px; color: var(--login-emerald-deep); font-size: 13px; }
+.planner-login__reset .planner-login__reset-status[data-tone="error"] { color: #8a4b3d; }
+.planner-login__reset-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 6px; }
+.planner-login__reset-links .planner-login__link-button:last-child { color: #69766e; font-weight: 600; font-size: 12px; }
+.planner-login__form[hidden], .planner-login__status[hidden] { display: none; }

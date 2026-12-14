@@ -1,30 +1,31 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#16111a" />
-  <title>Become a partner · QD Events</title>
+  <meta name="theme-color" content="#0A0B0D" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>Become a partner · QD Systems Events</title>
   <meta name="description" content="Sell QD Events digital invitations to your own customers. Apply to become a QD Systems partner." />
   <meta property="og:title" content="Become a QD Events partner" />
   <meta property="og:description" content="Sell digital invitations to your own customers. It takes about a minute to apply." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@300;400;500;600&family=Reem+Kufi:wght@500;600&family=IBM+Plex+Sans+Arabic:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&family=Readex+Pro:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./skeleton.css?v=1" />
-  <link rel="stylesheet" href="./partners.css?v=1" />
+  <link rel="stylesheet" href="./partners.css?v=2" />
 </head>
 <body>
   <header class="pt-top">
-    <span class="pt-brand">QD <em>Events</em></span>
-    <button class="pt-lang" id="langToggle" type="button" aria-label="عرض الصفحة بالعربية"><span data-lang="en">EN</span><span data-lang="ar">ع</span></button>
+    <span class="pt-brand">QD Systems <em>Events</em></span>
+    <button class="pt-lang" id="langToggle" type="button" aria-label="عرض الصفحة بالعربية"><span data-lang="en">EN</span><span data-lang="ar">عربي</span></button>
   </header>
 
   <main>
     <section class="pt-hero" aria-labelledby="pageTitle">
       <p class="pt-kicker" data-i18n="kicker">Partner programme</p>
-      <h1 id="pageTitle" data-i18n="title">Sell our invitations</h1>
-      <p class="pt-lede" data-i18n="lede">Offer QD Events digital invitations to your own customers. Tell us about your business and we will contact you.</p>
+      <h1 id="pageTitle" data-i18n="title">Sell our digital invitations</h1>
+      <p class="pt-lede" data-i18n="lede">Offer QD Events digital invitations to your own customers. Tell us about your business and our team will contact you.</p>
     </section>
 
     <form class="pt-form" id="partnerForm" novalidate>
@@ -32,53 +33,60 @@
         <legend data-i18n="aboutBusiness">Your business</legend>
         <label class="pt-field"><span data-i18n="businessName">Business name</span>
           <input name="businessName" maxlength="160" required autocomplete="organization" /></label>
-        <label class="pt-field"><span data-i18n="businessType">Type of business</span>
-          <select name="businessType" required><option value="" data-i18n="choose">Choose…</option></select></label>
-        <label class="pt-field"><span data-i18n="licenseNumber">Trade license number</span> <small data-i18n="optional">Optional</small>
-          <input name="licenseNumber" maxlength="60" autocomplete="off" dir="ltr" /></label>
-        <label class="pt-field"><span data-i18n="website">Instagram or website</span> <small data-i18n="optional">Optional</small>
-          <input name="website" maxlength="200" autocomplete="url" inputmode="url" dir="ltr" placeholder="@yourbusiness" /></label>
+        <div class="pt-row">
+          <label class="pt-field"><span data-i18n="businessType">Type of business</span>
+            <select name="businessType" required><option value="" data-i18n="choose">Select</option></select></label>
+          <label class="pt-field"><span data-i18n="licenseNumber">Trade license number</span><small data-i18n="optional">Optional</small>
+            <input name="licenseNumber" maxlength="60" autocomplete="off" autocapitalize="characters" dir="ltr" /></label>
+        </div>
+        <label class="pt-field"><span data-i18n="website">Instagram or website</span><small data-i18n="optional">Optional</small>
+          <input name="website" maxlength="200" autocomplete="url" autocapitalize="none" autocorrect="off" spellcheck="false" dir="ltr" placeholder="@yourbusiness" /></label>
       </fieldset>
 
       <fieldset>
         <legend data-i18n="contact">How we reach you</legend>
         <label class="pt-field"><span data-i18n="contactName">Your name</span>
           <input name="contactName" maxlength="120" required autocomplete="name" /></label>
-        <label class="pt-field"><span data-i18n="phone">Phone number</span>
-          <input name="phone" type="tel" maxlength="24" required autocomplete="tel" inputmode="tel" dir="ltr" placeholder="+971 50 123 4567" /></label>
-        <label class="pt-check"><input type="checkbox" name="whatsappSame" checked /> <span data-i18n="whatsappSame">This number is on WhatsApp</span></label>
-        <label class="pt-field"><span data-i18n="email">Email</span>
-          <input name="email" type="email" maxlength="254" required autocomplete="email" inputmode="email" dir="ltr" /></label>
+        <div class="pt-row">
+          <label class="pt-field"><span data-i18n="phone">Phone number</span>
+            <input name="phone" type="tel" maxlength="24" required autocomplete="tel" inputmode="tel" dir="ltr" placeholder="+971 50 123 4567" /></label>
+          <label class="pt-field"><span data-i18n="email">Email</span>
+            <input name="email" type="email" maxlength="254" required autocomplete="email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" dir="ltr" placeholder="name@company.com" /></label>
+        </div>
+        <label class="pt-check"><input type="checkbox" name="whatsappSame" checked /><span data-i18n="whatsappSame">My phone number is on WhatsApp</span></label>
       </fieldset>
 
       <fieldset>
-        <legend data-i18n="market">Where and how much</legend>
-        <label class="pt-field"><span data-i18n="country">Country you will sell in</span>
-          <select name="country" required><option value="" data-i18n="choose">Choose…</option></select></label>
+        <legend data-i18n="market">Market and volume</legend>
+        <div class="pt-row">
+          <label class="pt-field"><span data-i18n="country">Country you will sell in</span>
+            <select name="country" required><option value="" data-i18n="choose">Select</option></select></label>
+          <label class="pt-field"><span data-i18n="city">City</span><small data-i18n="optional">Optional</small>
+            <input name="city" maxlength="80" autocomplete="address-level2" /></label>
+        </div>
         <label class="pt-field" id="otherCountryField" hidden><span data-i18n="otherCountry">Which country?</span>
           <input name="otherCountry" maxlength="60" autocomplete="country-name" /></label>
-        <label class="pt-field"><span data-i18n="city">City</span> <small data-i18n="optional">Optional</small>
-          <input name="city" maxlength="80" autocomplete="address-level2" /></label>
         <label class="pt-field"><span data-i18n="expectedSales">Invitations you expect to sell</span>
-          <select name="expectedSales" required><option value="" data-i18n="choose">Choose…</option></select></label>
+          <select name="expectedSales" required><option value="" data-i18n="choose">Select</option></select></label>
       </fieldset>
 
       <label class="pt-hp" aria-hidden="true">Leave this empty<input name="companySite" tabindex="-1" autocomplete="off" /></label>
-      <label class="pt-check pt-consent"><input type="checkbox" name="consent" required /> <span data-i18n="consent">QD Systems may contact me about the partner programme by phone, WhatsApp or email.</span></label>
+      <label class="pt-check pt-consent"><input type="checkbox" name="consent" required /><span data-i18n="consent">QD Systems may contact me about the partner programme by phone, WhatsApp or email.</span></label>
 
       <p class="pt-error" id="formError" role="alert"></p>
       <button class="pt-submit" type="submit" id="submitButton" data-i18n="submit">Send application</button>
     </form>
 
     <section class="pt-done" id="doneView" hidden tabindex="-1" aria-labelledby="doneTitle">
-      <h2 id="doneTitle" data-i18n="doneTitle">Thank you</h2>
-      <p data-i18n="doneText">We have your application and will contact you soon.</p>
+      <div class="pt-done__icon" aria-hidden="true"></div>
+      <h2 id="doneTitle" data-i18n="doneTitle">Application received</h2>
+      <p data-i18n="doneText">Thank you. Our team will review your details and contact you soon.</p>
     </section>
 
-    <footer class="pt-foot"><span>Made by <strong>QD Systems</strong></span></footer>
+    <footer class="pt-foot" dir="ltr">© QD Systems · qdsystems.ae</footer>
   </main>
 
   <script type="module" src="./action-feedback.js"></script>
-  <script type="module" src="./partners.js?v=1"></script>
+  <script type="module" src="./partners.js?v=2"></script>
 </body>
 </html>

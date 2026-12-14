@@ -7,35 +7,35 @@ const $ = id => document.getElementById(id);
 const LANG_KEY = "qd-partners-lang";
 const COPY = {
   en: {
-    kicker: "Partner programme", title: "Sell our invitations",
-    lede: "Offer QD Events digital invitations to your own customers. Tell us about your business and we will contact you.",
+    kicker: "Partner programme", title: "Sell our digital invitations",
+    lede: "Offer QD Events digital invitations to your own customers. Tell us about your business and our team will contact you.",
     aboutBusiness: "Your business", businessName: "Business name", businessType: "Type of business",
     licenseNumber: "Trade license number", website: "Instagram or website", optional: "Optional",
-    contact: "How we reach you", contactName: "Your name", phone: "Phone number", whatsappSame: "This number is on WhatsApp",
-    email: "Email", market: "Where and how much", country: "Country you will sell in", otherCountry: "Which country?",
-    city: "City", expectedSales: "Invitations you expect to sell", choose: "Choose…",
+    contact: "How we reach you", contactName: "Your name", phone: "Phone number", whatsappSame: "My phone number is on WhatsApp",
+    email: "Email", market: "Market and volume", country: "Country you will sell in", otherCountry: "Which country?",
+    city: "City", expectedSales: "Invitations you expect to sell", choose: "Select",
     consent: "QD Systems may contact me about the partner programme by phone, WhatsApp or email.",
-    submit: "Send application", sending: "Sending…", doneTitle: "Thank you", doneText: "We have your application and will contact you soon.",
-    fixFields: "Please check the highlighted fields.", failed: "Your application could not be sent. Check your connection and try again.",
+    submit: "Send application", sending: "Sending…", doneTitle: "Application received", doneText: "Thank you. Our team will review your details and contact you soon.",
+    fixFields: "Please complete the highlighted fields.", failed: "Your application could not be sent. Check your connection and try again.",
     notReady: "This form is not available right now. Please try again later.", langLabel: "عرض الصفحة بالعربية"
   },
   ar: {
-    kicker: "برنامج الشركاء", title: "بِع دعواتنا",
-    lede: "قدّم دعوات QD Events الرقمية لعملائك. أخبرنا عن نشاطك التجاري وسنتواصل معك.",
+    kicker: "برنامج الشركاء", title: "بِع دعواتنا الرقمية",
+    lede: "قدّم دعوات QD Events الرقمية لعملائك. أخبرنا عن نشاطك التجاري وسيتواصل معك فريقنا.",
     aboutBusiness: "نشاطك التجاري", businessName: "اسم النشاط التجاري", businessType: "نوع النشاط",
     licenseNumber: "رقم الرخصة التجارية", website: "إنستغرام أو الموقع الإلكتروني", optional: "اختياري",
-    contact: "كيف نتواصل معك", contactName: "اسمك", phone: "رقم الهاتف", whatsappSame: "هذا الرقم عليه واتساب",
-    email: "البريد الإلكتروني", market: "المكان والحجم", country: "الدولة التي ستبيع فيها", otherCountry: "ما هي الدولة؟",
-    city: "المدينة", expectedSales: "عدد الدعوات المتوقع بيعها", choose: "اختر…",
+    contact: "بيانات التواصل", contactName: "اسمك", phone: "رقم الهاتف", whatsappSame: "رقم هاتفي مسجّل على واتساب",
+    email: "البريد الإلكتروني", market: "السوق والحجم", country: "الدولة التي ستبيع فيها", otherCountry: "ما هي الدولة؟",
+    city: "المدينة", expectedSales: "عدد الدعوات المتوقع بيعها", choose: "اختر",
     consent: "أوافق على أن تتواصل معي QD Systems بخصوص برنامج الشركاء عبر الهاتف أو واتساب أو البريد الإلكتروني.",
-    submit: "إرسال الطلب", sending: "جارٍ الإرسال…", doneTitle: "شكرًا لك", doneText: "استلمنا طلبك وسنتواصل معك قريبًا.",
-    fixFields: "يرجى مراجعة الحقول المحددة.", failed: "تعذّر إرسال طلبك. تحقق من الاتصال وحاول مرة أخرى.",
+    submit: "إرسال الطلب", sending: "جارٍ الإرسال…", doneTitle: "تم استلام طلبك", doneText: "شكرًا لك. سيراجع فريقنا بياناتك ويتواصل معك قريبًا.",
+    fixFields: "يرجى إكمال الحقول المحددة.", failed: "تعذّر إرسال طلبك. تحقق من الاتصال وحاول مرة أخرى.",
     notReady: "هذا النموذج غير متاح حاليًا. يرجى المحاولة لاحقًا.", langLabel: "View the page in English"
   }
 };
 
 const form = $("partnerForm");
-const state = { lang: readLang(), sending: false };
+const state = { lang: readLang(), sending: false, error: "" };
 
 function readLang() {
   try { const saved = localStorage.getItem(LANG_KEY); if (saved === "en" || saved === "ar") return saved; } catch { /* storage may be blocked */ }
@@ -49,6 +49,11 @@ function fillSelect(name, list) {
   select.querySelectorAll("option[value]:not([value=''])").forEach(option => option.remove());
   for (const item of list) select.add(new Option(item[state.lang], item.id));
   select.value = value;
+  select.classList.toggle("is-placeholder", !select.value);
+}
+function setError(key) {
+  state.error = key;
+  $("formError").textContent = key ? t(key) : "";
 }
 
 function applyLang() {
@@ -61,6 +66,7 @@ function applyLang() {
   fillSelect("country", COUNTRIES);
   fillSelect("expectedSales", SALES_RANGES);
   if (state.sending) $("submitButton").textContent = t("sending");
+  setError(state.error);
 }
 
 $("langToggle").addEventListener("click", () => {
@@ -69,15 +75,17 @@ $("langToggle").addEventListener("click", () => {
   applyLang();
 });
 
-form.elements.country.addEventListener("change", () => {
-  $("otherCountryField").hidden = form.elements.country.value !== "OTHER";
+form.addEventListener("change", event => {
+  if (event.target.tagName === "SELECT") event.target.classList.toggle("is-placeholder", !event.target.value);
+  if (event.target.name === "country") $("otherCountryField").hidden = form.elements.country.value !== "OTHER";
+  event.target.closest?.(".pt-field, .pt-check")?.classList.remove("is-invalid");
 });
 form.addEventListener("input", event => { event.target.closest?.(".pt-field, .pt-check")?.classList.remove("is-invalid"); });
 
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (state.sending) return;
-  $("formError").textContent = "";
+  setError("");
   form.querySelectorAll(".is-invalid").forEach(node => node.classList.remove("is-invalid"));
 
   const raw = Object.fromEntries(new FormData(form));
@@ -88,13 +96,13 @@ form.addEventListener("submit", async event => {
   const bad = Object.keys(errors);
   if (bad.length) {
     for (const name of bad) form.elements[name]?.closest(".pt-field, .pt-check")?.classList.add("is-invalid");
-    $("formError").textContent = t("fixFields");
+    setError("fixFields");
     form.elements[bad[0]]?.focus();
     return;
   }
   // Bots that fill the hidden field get the thank-you screen and nothing is saved.
   if (String(raw.companySite || "").trim()) { showDone(); return; }
-  if (!isFirebaseConfigured()) { $("formError").textContent = t("notReady"); return; }
+  if (!isFirebaseConfigured()) { setError("notReady"); return; }
 
   state.sending = true;
   const button = $("submitButton");
@@ -111,7 +119,7 @@ form.addEventListener("submit", async event => {
     showDone();
   } catch (error) {
     console.warn("Partner application failed", error?.code || error);
-    $("formError").textContent = t("failed");
+    setError("failed");
   } finally {
     state.sending = false;
     button.disabled = false; button.textContent = t("submit");

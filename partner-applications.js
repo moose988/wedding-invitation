@@ -5,7 +5,7 @@ import { CUSTOMER_ADMIN_REDIRECT } from "./customer-list.js";
 import * as api from "./firebase-config.js";
 import { isPlatformAdmin } from "./account-access.js";
 import { mountAdminHealth } from "./admin-health.js";
-import { runFromEvent, showToast } from "./action-feedback.js";
+import { copyWithFallback, runFromEvent, showToast } from "./action-feedback.js";
 import { skeleton } from "./skeleton.js";
 import { esc, timeText } from "./admin-api.js";
 import { BUSINESS_TYPES, PARTNER_COLLECTION, SALES_RANGES, STATUSES, countryText, labelFor } from "./partner-application.js";
@@ -117,6 +117,5 @@ $("deleteForm").onsubmit = async event => {
 
 $("copyLink").onclick = async () => {
   const link = `${location.origin}${FORM_PATH}`;
-  try { await navigator.clipboard.writeText(link); showToast(`Copied ${link}`, "success"); }
-  catch { window.prompt("Copy the form link:", link); }
+  if (await copyWithFallback(link, { title: "Partner form link" })) showToast(`Copied ${link}`, "success");
 };

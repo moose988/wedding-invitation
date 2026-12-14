@@ -12,23 +12,45 @@ function storageUrl(url) { return localPreview ? `/__photo_bucket_storage?url=${
 const retryable = error => Object.assign(error, { retryable: true });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Final outcomes: never retried. 507 BUCKET_FULL and 503 BUCKET_FROZEN would otherwise look like "server trouble".
-const finalFailure = (status, code) => status === 507 || code === 'BUCKET_FROZEN';
+// Album code refusals are final too: 403 WRONG_CODE (triesLeft) and 429 ALBUM_LOCKED_OUT (retryAfter, up to 24 h) go to the
+// passcode screen as they are; retrying a 429 lockout would only inflate the server's 429 alarm.
+const finalFailure = (status, code) => status === 507 || code === 'BUCKET_FROZEN' || code === 'WRONG_CODE' || code === 'ALBUM_LOCKED_OUT';
+
+// Album unlock token: one per bucket, tab-scoped (sessionStorage, never localStorage). The typed code is never stored.
+const unlockKey = bucketId => `photo-bucket:unlock:${bucketId}`;
+export function unlockTokenFor(bucketId) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(unlockKey(bucketId)));
+    if (saved?.token && saved.expiresAt > Date.now()) return saved.token;
+    sessionStorage.removeItem(unlockKey(bucketId));
+  } catch { /* storage blocked or unreadable: treated as locked */ }
+  return null;
+}
+export function rememberUnlock(bucketId, { unlockToken, expiresAt } = {}) {
+  if (!unlockToken) return;
+  try { sessionStorage.setItem(unlockKey(bucketId), JSON.stringify({ token: unlockToken, expiresAt: Number(expiresAt) || Date.now() + 55 * 60_000 })); } catch { /* storage blocked: the screen shows again on reload */ }
+}
+export function forgetUnlock(bucketId) { try { sessionStorage.removeItem(unlockKey(bucketId)); } catch { /* nothing stored */ } }
+const bucketOf = path => /^\/b\/([^/?]+)/.exec(path)?.[1] || null;
 // Honours Retry-After on 429 and 503 BUSY with a couple of short waits, then lets the caller's own retry take over.
-async function call(method, path, { token, body, query, noWait } = {}, waits = 0) {
-  let response;
+async function call(method, path, { token, body, query, noWait, owner } = {}, waits = 0) {
+  let response; const unlock = owner ? unlockTokenFor(bucketOf(path)) : null;
   try {
     response = await fetch(apiBase + path + (query ? '?' + new URLSearchParams(query) : ''), {
-      method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined,
+      method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(unlock ? { 'x-album-unlock': unlock } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined,
     });
   } catch { throw Object.assign(retryable(new Error('Could not reach the photo bucket service. Check your internet connection and try again.')), { network: true }); }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     const error = new Error(data.error || (response.status === 404 ? 'Server setup is incomplete: the photo bucket service was not found. Contact an admin.' : response.status === 503 && !data.code ? 'Server setup is incomplete: the photo bucket service is not available. Contact an admin.' : 'The request failed. Please try again.'));
     error.status = response.status; error.code = data.code;
+    if (data.code === 'ALBUM_LOCKED' || response.status === 423) { error.code = 'ALBUM_LOCKED'; if (owner) forgetUnlock(bucketOf(path)); }
+    if (Number.isInteger(data.triesLeft)) error.triesLeft = data.triesLeft;
+    if (data.code === 'ALBUM_LOCKED_OUT') error.retryAfter = Number(data.retryAfter) || Number(response.headers.get('retry-after')) || 0;
     if (finalFailure(response.status, data.code)) throw error;
     const seconds = Number(response.headers.get('retry-after'));
     if ((response.status === 429 || data.code === 'BUSY') && Number.isFinite(seconds) && seconds > 0) {
-      if (!noWait && waits < 2 && seconds <= 30) { await sleep(seconds * 1000); return call(method, path, { token, body, query }, waits + 1); }
+      if (!noWait && waits < 2 && seconds <= 30) { await sleep(seconds * 1000); return call(method, path, { token, body, query, owner }, waits + 1); }
       error.retryAfter = seconds;
     }
     throw response.status >= 500 || response.status === 429 ? retryable(error) : error;
@@ -84,9 +106,9 @@ async function put(target, blob, onProgress) {
   if (!response.ok) throw response.status >= 500 || response.status === 429 ? retryable(new Error('Upload service is busy. Retrying…')) : new Error('The upload was rejected. Please choose the photo again.');
 }
 // A thumbnail or photo that gets 503 or 429 (S3 slow-down) is retried with backoff and full jitter; other failures are final.
-async function blobFor(token, bucketId, photoId, kind) {
+async function blobFor(token, bucketId, photoId, kind, owner) {
   for (let attempt = 1; ; attempt += 1) {
-    const { url } = await call('GET', `/b/${validId(bucketId)}/photos/${photoId}/url`, { token, query: { kind } });
+    const { url } = await call('GET', `/b/${validId(bucketId)}/photos/${photoId}/url`, { token, owner, query: { kind } });
     let response;
     try { response = await fetch(storageUrl(url)); } catch { response = null; }
     if (response?.ok) return response.blob();
@@ -100,10 +122,10 @@ async function blobFor(token, bucketId, photoId, kind) {
 // bounded and keyed by bucket, photo and revision; each failure rejects only its own photo.
 const thumbnails = createLru(300);
 export const thumbnailKey = (bucketId, photo) => `${bucketId}:${photo.id}:${photo.revision}`;
-async function thumbnailFor(token, bucketId, photo) {
+async function thumbnailFor(token, bucketId, photo, owner) {
   const key = thumbnailKey(bucketId, photo);
   if (thumbnails.has(key)) return thumbnails.get(key);
-  const blob = await blobFor(token, bucketId, photo.id, 'thumb');
+  const blob = await blobFor(token, bucketId, photo.id, 'thumb', owner);
   thumbnails.set(key, blob);
   return blob;
 }
@@ -114,7 +136,7 @@ const publicBucket = info => ({ id: info.id, ...details(info), paused: Boolean(i
 
 export function ownerAdapterApi(user) {
   const token = () => user.getIdToken();
-  const api = async (method, path, options = {}) => call(method, path, { ...options, token: await token() });
+  const api = async (method, path, options = {}) => call(method, path, { ...options, token: await token(), owner: true });
   return {
     // Admin only. The server makes the id and validates gb (15, 20, ... 50). Demos are made by /api/admin-demos, not here.
     create(input) {
@@ -142,6 +164,13 @@ export function ownerAdapterApi(user) {
       }
     },
     get: bucketId => api('GET', `/b/${validId(bucketId)}`),
+    // Album code. unlock/set/change return { unlockToken, expiresAt } and the token is kept for this tab. Wrong code: error.code
+    // WRONG_CODE with error.triesLeft. Lockout: ALBUM_LOCKED_OUT with error.retryAfter (seconds). The code is never stored.
+    async unlock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/unlock`, { body: { code } }); rememberUnlock(id, r); return r; },
+    async setLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock`, { body: { code } }); rememberUnlock(id, r); return r; },
+    async changeLock(bucketId, code, newCode) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/change`, { body: { code, newCode } }); rememberUnlock(id, r); return r; },
+    async removeLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/remove`, { body: { code } }); forgetUnlock(id); return r; },
+    hasUnlock: bucketId => Boolean(unlockTokenFor(validId(bucketId))),
     update: (bucketId, input) => api('PATCH', `/b/${validId(bucketId)}`, { body: { ...details(input), ...(typeof input?.showUploaderNames === 'boolean' ? { showUploaderNames: input.showUploaderNames } : {}), ...(typeof input?.cardShowsDetails === 'boolean' ? { cardShowsDetails: input.cardShowsDetails } : {}), ...(typeof input?.guestShowsDetails === 'boolean' ? { guestShowsDetails: input.guestShowsDetails } : {}) } }),
     // Main admin only (the server refuses anyone else): pause or resume the whole event.
     setFrozen: (bucketId, frozen) => api('POST', `/b/${validId(bucketId)}/freeze`, { body: { frozen: Boolean(frozen) } }),
@@ -149,8 +178,8 @@ export function ownerAdapterApi(user) {
     // One page of 100 (no thumbnails). Thumbnails come from thumbnail(), through the page's queue.
     photosPage: (bucketId, cursor, order) => pageOf(api, bucketId, cursor, order),
     allPhotos: (bucketId, contributor) => allOf(api, bucketId, contributor),
-    async thumbnail(bucketId, photo) { return thumbnailFor(await token(), bucketId, photo); },
-    async image(bucketId, photoId) { return blobFor(await token(), bucketId, photoId, 'image'); },
+    async thumbnail(bucketId, photo) { return thumbnailFor(await token(), bucketId, photo, true); },
+    async image(bucketId, photoId) { return blobFor(await token(), bucketId, photoId, 'image', true); },
     delete: (bucketId, photoId) => api('DELETE', `/b/${validId(bucketId)}/photos/${photoId}`),
     addFixture: async () => { throw new Error('Demo fixtures are not available online.'); },
     clearFixtures: async () => {},

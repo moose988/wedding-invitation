@@ -14,6 +14,7 @@ export function validateFile(file) {
 }
 export function friendlyError(error) {
   if (error?.code === 'BUCKET_FULL') return 'The photo collection for this event is full, so this photo was not added. Please let your host know. It stays on your phone and Retry will work once they add space.';
+  if (error?.code === 'ALBUM_LOCKED') return 'This album is locked. Enter the album code to continue.';
   if (error?.name === 'QuotaExceededError') return 'This device is out of storage. Free some browser storage, then retry.';
   if (['SecurityError', 'InvalidStateError'].includes(error?.name)) return 'This browser cannot save photos right now. Allow site storage or try a regular browser window, then retry.';
   return error?.message || 'Could not save on this device. Please try again.';

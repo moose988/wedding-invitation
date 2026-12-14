@@ -13,6 +13,7 @@ import { decode, rotatedCanvas, cropRect, processImage } from './images.js';
 import { qrCanvas, canvasBlob } from './qr.js';
 import { download, makeZip, photoFilename, splitZipParts, zipPartName } from './zip.js';
 import { createThumbQueue } from './thumb-queue.js';
+import { showPasscode } from './lock-screen.js';
 const app = document.getElementById('app'), mode = document.body.dataset.mode;
 const owner = mode !== 'guest';
 let totalPhotos = null, nextCursor = null, firstPageIds = new Set(), extraPages = false, thumbQueue, tileObserver, adapter, bucket, queue, photos = [], filter = '', queueStates = new Map(), galleryUrls = [], viewerUrl, editor, refreshing = false, pendingRefresh = false, disposed = false, sortOrder = 'newest', viewerId = '';
@@ -53,8 +54,10 @@ async function boot() {
     if (owner) {
       const { requireOwnerSession } = await import('./auth.js');
       const user = await requireOwnerSession(() => { disposed = true; revokeGallery(); app.replaceChildren(); document.querySelectorAll('dialog').forEach(d => d.close()); });
-      adapter = await createOwnerAdapter(user); const id = new URLSearchParams(location.search).get('bucket');
+      adapter = guardLock(await createOwnerAdapter(user)); const id = new URLSearchParams(location.search).get('bucket');
       bucket = await adapter.get(validId(id));
+      // A locked album shows the passcode screen instead of the gallery until the owner enters the code.
+      if (bucket.locked && adapter.hasUnlock && !adapter.hasUnlock(bucket.id)) { await requestUnlock(bucket.lockedOutUntil); bucket = await adapter.get(bucket.id); }
     } else {
       const info = readGuestUrl(location.href); adapter = await createGuestAdapter(info); bucket = await adapter.open(info);
     }
@@ -81,6 +84,37 @@ async function boot() {
     if (!owner && error?.code === 'BUCKET_FROZEN') setInterval(() => { if (document.visibilityState === 'visible') location.reload(); }, 30000);
   }
 }
+// Album code (online owner page). Any photo call answered 423 ALBUM_LOCKED clears the gallery and shows the passcode screen.
+let lockPromise = null;
+function requestUnlock(lockedOutUntil) {
+  lockPromise ||= showPasscode({ unlock: code => adapter.unlock(bucket.id, code), lockedOutUntil }).finally(() => { lockPromise = null; });
+  return lockPromise;
+}
+const PHOTO_CALLS = ['photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
+function guardLock(base) {
+  if (!base.unlock) return base;
+  const guarded = { ...base };
+  for (const name of PHOTO_CALLS) {
+    if (typeof base[name] !== 'function') continue;
+    guarded[name] = async (...args) => {
+      try { return await base[name](...args); }
+      catch (error) {
+        if (error?.code !== 'ALBUM_LOCKED') throw error;
+        hideGalleryForLock();
+        if (!lockPromise) void requestUnlock().then(() => { gallerySignature = ''; return refreshGallery(); });
+        throw error;
+      }
+    };
+  }
+  return guarded;
+}
+function hideGalleryForLock() {
+  if (disposed) return;
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  thumbQueue?.clear(); revokeGallery(); photos = []; gallerySignature = '';
+  const gallery = $('#gallery'); if (gallery) gallery.innerHTML = '';
+  const state = $('#galleryState'); if (state) { state.hidden = false; state.textContent = 'This album is locked. Enter the album code to continue.'; }
+}
 function renderGuest() {
   document.body.dataset.theme = themeOf(bucket);
   app.innerHTML = `${brand(false)}<header class="pb-hero"><p class="pb-kicker">A day to remember, together</p><h1 class="pb-event-title" id="eventName" dir="auto">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div><div class="pb-rule"></div><p class="pb-welcome">The little moments.<br>The big feelings. Your point of view.</p></header>
@@ -106,7 +140,7 @@ const timeLabel = ms => { try { return new Intl.DateTimeFormat(undefined, { day:
 // Every sixth tick (30 s) it also re-reads the bucket for the storage line, so a filling bucket is noticed in time.
 let refreshTicks = 0;
 function autoRefresh() {
-  if (disposed || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
+  if (disposed || lockPromise || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
   void refreshGallery(true);
   if (++refreshTicks % 6 === 0) void adapter.get(bucket.id).then(current => { if (disposed) return; bucket = current; syncDetails(); }).catch(() => { /* next tick */ });
 }
@@ -122,6 +156,7 @@ function paintUsage() {
 async function refreshGallery(quiet = false) {
   if (disposed) return;
   if (owner && bucket.frozen) { $('#galleryState').hidden = false; $('#galleryState').textContent = 'Everything is paused. Resume everything to see the photos.'; $('#gallery').innerHTML = ''; return; }
+  if (lockPromise) return;
   if (refreshing) { pendingRefresh = true; return; } refreshing = true;
   try {
     let next;

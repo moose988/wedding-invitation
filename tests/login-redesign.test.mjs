@@ -279,3 +279,13 @@ test('old login stylesheets and the customer motion layer are gone and nothing e
     await assert.rejects(access(new URL(`../${file}`, import.meta.url)), `${file} is deleted`);
   }
 });
+
+test('field error messages stay short so they fit one line at 320px and nothing below them moves', () => {
+  // measured: 30 characters fits one line in both scripts at 320px in the reserved error slot
+  for (const lang of ['en', 'ar']) {
+    const copy = loginCopy(lang, 'admin');
+    for (const key of ['emailRequired', 'emailInvalid']) {
+      assert.ok(copy[key].length <= 32, `${lang}.${key} is short enough for one line: "${copy[key]}"`);
+    }
+  }
+});

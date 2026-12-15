@@ -312,3 +312,99 @@
 @keyframes pb-lock-shake { 10%,90% { transform:translateX(-2px); } 20%,80% { transform:translateX(4px); } 30%,50%,70% { transform:translateX(-8px); } 40%,60% { transform:translateX(8px); } }
 @media (prefers-reduced-motion:reduce) { .pb-lock *, .pb-lock { animation:none!important;transition:none!important; } .pb-lock.is-shaking .pb-lock-dots span { border-color:#993e32; } }
 @media (max-height:640px) { .pb-lock-pad { gap:8px 18px; } .pb-lock-pad .pb-lock-key { width:60px;height:60px;min-height:60px;font-size:1.5rem; } .pb-lock-pad { grid-template-columns:repeat(3,60px); } .pb-lock-hint { margin-bottom:12px; } }
+
+/* W5 album privacy: settings panel, code dialog, reset notice, forgot code view and the reset page.
+   Same paper, ink and gold as the rest of the owner page. Keys respond on press (scale), never on hover alone. */
+.pb-lock-key,.pb-privacy button,.pb-code-dialog button,.pb-reset button,.pb-reset .pb-button,.pb-reset-notice button,.pb-lock button { touch-action:manipulation;-webkit-tap-highlight-color:transparent; }
+.pb-lock-key,.pb-lock-del { user-select:none;-webkit-user-select:none;-webkit-touch-callout:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .pb-pad .pb-lock-key,.pb-privacy-actions button,.pb-reset-actions .pb-button,.pb-reset-actions button,.pb-lock-actions button { transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 120ms ease; }
+  .pb-pad .pb-lock-key:active:not(:disabled),.pb-lock-pad .pb-lock-key:active:not(:disabled),.pb-privacy-actions button:active:not(:disabled),.pb-lock-actions button:active:not(:disabled) { transform:scale(.96); }
+  .pb-pad.is-shaking .pb-lock-dots { animation:pb-lock-shake .45s cubic-bezier(.36,.07,.19,.97); }
+}
+@media (prefers-reduced-motion:reduce) { .pb-pad.is-shaking .pb-lock-dots span { border-color:#993e32; } }
+.pb-pad { display:flex;flex-direction:column;align-items:center; }
+.pb-pad .pb-lock-dots { margin:4px 0 8px; }
+/* Three lines reserved: the longest message (Arabic, 320 px) fits without moving the keys. */
+.pb-code-msg { min-height:4.4em;margin:0 0 6px;font-size:13px;line-height:1.45;text-align:center;color:var(--muted);max-width:300px; }
+.pb-code-msg[data-kind=error] { color:#993e32;font-weight:600; }
+.pb-pad .pb-lock-pad { grid-template-columns:repeat(3,64px);gap:10px 18px; }
+.pb-pad .pb-lock-key { width:64px;height:64px;min-height:64px;padding:0;border-radius:50%;border:1px solid var(--line);background:var(--white);color:inherit;font:400 1.55rem/1 'Segoe UI',Arial,sans-serif;display:flex;align-items:center;justify-content:center;cursor:pointer; }
+.pb-pad .pb-lock-key:active { background:#dfe3d3; }
+.pb-pad .pb-lock-key:disabled { opacity:.4;cursor:not-allowed; }
+.pb-pad .pb-lock-del { background:transparent;border-color:transparent;font-size:1.4rem; }
+@media (hover:hover) and (pointer:fine) { .pb-pad .pb-lock-key:hover:not(:disabled) { background:var(--wash); } }
+
+/* Settings panel */
+.pb-privacy { margin-top:24px;display:grid;gap:12px; }
+.pb-privacy-head { display:flex;align-items:center;justify-content:space-between;gap:8px; }
+.pb .pb-privacy h2 { margin:0; }
+.pb .pb-privacy .pb-privacy-lang { min-height:44px;padding:6px 10px;border-color:transparent;background:none;color:var(--muted);font-size:13px;font-weight:500; }
+.pb-privacy-status { display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:600;font-size:14px; }
+.pb-privacy-dot { width:10px;height:10px;border-radius:50%;border:1.5px solid var(--muted);flex:0 0 10px; }
+.pb-privacy-status[data-on=true] .pb-privacy-dot { background:#2f6b4f;border-color:#2f6b4f; }
+.pb-privacy-intro { margin:0;font-size:14px; }
+.pb-privacy-points { margin:0;padding-inline-start:18px;display:grid;gap:6px;font-size:13px;color:#4f5a52; }
+.pb-privacy-actions { display:grid;gap:8px; }
+.pb-privacy-actions button { width:100%; }
+.pb-privacy[dir=rtl] .pb-privacy-points { padding-inline-start:20px; }
+
+/* Code dialog: centred sheet on wide screens, bottom sheet on phones (shared .pb-dialog rules) */
+.pb-code-dialog { width:min(420px,calc(100vw - 24px)); }
+.pb-code-dialog .pb-dialog-body { display:flex;flex-direction:column;align-items:center;text-align:center;padding-top:16px; }
+/* Two lines reserved and text kept near the dots: a step change never moves the keys, even when it wraps at 320 px. */
+.pb-code-step { margin:0 0 6px;font:400 1.2rem/1.3 Georgia,'Times New Roman',serif;min-height:2.6em;display:flex;align-items:flex-end;justify-content:center;max-width:320px; }
+.pb-code-warn { margin:0 0 6px;padding:8px 12px;border-radius:9px;background:#f8e3d9;border:1px solid #e3b29f;color:#6b2a16;font-size:13px; }
+.pb-code-dialog footer { justify-content:flex-end; }
+.pb-code-dialog footer button { min-width:96px; }
+@media (max-width:540px) { .pb-code-dialog { width:100%; } }
+@media (max-height:640px) { .pb-pad .pb-lock-key { width:54px;height:54px;min-height:54px;font-size:1.35rem; } .pb-pad .pb-lock-pad { grid-template-columns:repeat(3,54px);gap:8px 16px; } .pb-code-msg { min-height:2.9em; } }
+
+/* Reset notice banner (owner page, under the event title) */
+.pb-reset-notice { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 14px;background:#e9efe6;border-color:#bccdb9;color:#24412f; }
+.pb-reset-notice p { margin:0;overflow-wrap:anywhere; }
+.pb-reset-notice-error { grid-column:1/-1;color:#8b342d;font-size:13px; }
+.pb-reset-notice-error:empty { display:none; }
+.pb-reset-notice button { min-height:44px; }
+@media (max-width:540px) { .pb-reset-notice { grid-template-columns:1fr; } .pb-reset-notice button { justify-self:start; } }
+
+/* Forgot code view inside the passcode screen */
+.pb-lock-forgot-view { width:100%;display:grid;gap:12px;margin-top:8px;text-align:start; }
+.pb-lock-forgot-view h2 { font:400 1.35rem/1.25 Georgia,'Times New Roman',serif;margin:0; }
+.pb-lock-forgot-view h2:focus { outline:none; }
+.pb-lock-forgot-view p { margin:0;font-size:14px;color:var(--ink,#273f35);overflow-wrap:anywhere; }
+.pb-lock-forgot-view p[data-kind=error] { color:#993e32;font-weight:600; }
+.pb-lock-spam { color:var(--muted,#6d7166)!important;font-size:13px!important; }
+.pb-lock-actions { display:grid;gap:8px;margin-top:4px; }
+.pb-lock .pb-lock-actions button { min-height:48px;border-radius:9px;border:1px solid var(--line,#ded5c4);background:var(--white,#fffdf8);color:var(--ink,#273f35);font:600 14px/1.3 'Segoe UI',Arial,sans-serif;padding:10px 14px;cursor:pointer; }
+.pb-lock .pb-lock-actions .pb-lock-send { background:var(--ink,#273f35);color:#fffdf6;border-color:var(--ink,#273f35); }
+.pb-lock .pb-lock-actions button:disabled { opacity:.6;cursor:wait; }
+.pb-lock-support { margin:22px 0 0;font-size:14px;color:var(--muted,#6d7166); }
+.pb-lock-msg { min-height:2.9em;line-height:1.45; }
+
+/* Reset page */
+.pb-reset { width:min(100% - 32px,460px); }
+.pb-reset .pb-brand { padding-bottom:14px; }
+.pb .pb-reset-lang { min-height:44px;padding:6px 10px;border-color:transparent;background:none;color:var(--muted);font-size:13px;font-weight:500; }
+.pb-reset-card { padding:24px 0 8px;display:grid;gap:14px; }
+.pb .pb-reset-card h1 { font-size:clamp(1.8rem,7vw,2.3rem);letter-spacing:-.03em;margin:0; }
+.pb-reset-card h1:focus { outline:none; }
+.pb-reset-card p { margin:0; }
+.pb .pb-reset-who { font-size:1.05rem;font-family:inherit;font-weight:600;letter-spacing:0;margin:0; }
+.pb-reset-owners { list-style:none;margin:0;padding:0;display:grid;gap:6px; }
+.pb-reset-owners li { display:grid;gap:2px;padding:10px 12px;background:var(--white);border:1px solid var(--line);border-radius:10px;font-size:14px;overflow-wrap:anywhere; }
+.pb-reset-owners li.is-new { border-color:#e2bf7c;background:#fbefd9; }
+.pb-reset-owners small { color:#6b4a12;font-size:12px; }
+.pb-reset-warn { padding:10px 12px;border-radius:9px;background:#fbefd9;border:1px solid #e2bf7c;color:#5a3d0a;font-size:13px; }
+.pb-reset-entry { display:flex;flex-direction:column;align-items:center;text-align:center;margin-top:6px;padding:18px 12px 8px;border-top:1px solid var(--line); }
+.pb-reset-status { color:var(--muted); }
+.pb-reset-error { color:#8b342d;font-weight:600; }
+.pb-reset-done { font:1.2rem/1.4 Georgia,serif; }
+.pb-reset-sent { min-height:1.6em;font-size:14px; }
+.pb-reset-sent[data-kind=error] { color:#8b342d;font-weight:600; }
+.pb-reset-actions { display:grid;gap:8px; }
+.pb-reset-card > a.pb-button, .pb-reset-card #resetBody > a.pb-button, .pb-reset-card #resetBody > button { width:100%;margin-top:6px; }
+.pb-reset-card #resetBody { display:grid;gap:12px; }
+
+.pb-lock-forgot-view p[data-kind=calm] { color:var(--ink,#273f35);font-weight:400; }
+.pb-reset-calm { color:var(--ink);font-size:15px; }

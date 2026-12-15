@@ -3,7 +3,7 @@
 // Nothing here can reach a real API: there is no outbound network call anywhere in this file.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createBackupHandler } from '../backend/src/backup.mjs';
 import { createHandler } from '../backend/src/handler.mjs';
@@ -83,8 +83,31 @@ function diskFiles({ dir, origin, signKey }) {
   return files; // unreferenced blobs stay on disk; delete the folder to start fresh
 }
 
-// verifyOwner(token) -> uid and listAdminUids() -> uid[] are injected: the dev server passes Firebase emulator checks.
-export async function createLocalBucketBackend({ dir, origin, verifyOwner, listAdminUids, sweepEveryMs = 60_000 }) {
+// Local stand-in for SES (dev server only): album code emails are appended to <dir>/outbox.jsonl and never sent anywhere.
+// The backend only accepts an https link base, so links are made for https://<this origin> and turned back into the
+// plain http local origin when stored. Read the newest line to open a reset link by hand.
+export function localOutboxMailer({ dir, origin }) {
+  const file = path.join(dir, 'outbox.jsonl'), secure = origin.replace(/^http:/, 'https:');
+  const linkBase = `${secure}/photo-bucket-reset.html`;
+  const escaped = linkBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    linkBase, file,
+    async sendMail({ to, subject, text }) {
+      const found = new RegExp(`${escaped}[^\\s"<>]*`).exec(text || '')?.[0] || null;
+      // Email links may open in a fresh tab without the emulator session flag.
+      const link = found && origin + found.slice(secure.length).replace('#token=', '&emulator=1#token=');
+      await mkdir(dir, { recursive: true });
+      await appendFile(file, JSON.stringify({ at: new Date().toISOString(), to, subject, link }) + '\n');
+      console.log(`Local album code mail written to ${path.basename(dir)}/outbox.jsonl (not sent).`); // no address or link in the log
+    },
+    async read() { try { return (await readFile(file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return []; /* no mail yet */ } },
+  };
+}
+
+// verifyOwner(token) -> { uid, email } (or a plain uid) and listAdminUids() -> uid[] are injected: the dev server passes
+// Firebase emulator checks. `mail` (from localOutboxMailer) turns the forgotten code feature on locally; without it the reset
+// routes answer 503 RESET_DISABLED, as in a stack where FORGOT_CODE_ENABLED is off.
+export async function createLocalBucketBackend({ dir, origin, verifyOwner, listAdminUids, sweepEveryMs = 60_000, mail = null }) {
   await mkdir(dir, { recursive: true });
   const dbFile = path.join(dir, 'table.json'), dynamo = new FakeDynamo();
   if (existsSync(dbFile)) for (const line of readFileSync(dbFile, 'utf8').split('\n').filter(Boolean)) dynamo.put(decodeItem(line));
@@ -116,7 +139,7 @@ export async function createLocalBucketBackend({ dir, origin, verifyOwner, listA
   async function handleApi(req, res, requestUrl) {
     const body = await readBody(req, 64 * 1024 + 1);
     const adminUids = await listAdminUids();
-    const handler = createHandler({ store, files, secret: LOCAL_GUEST_SECRET, adminUids, verifyOwner, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }) });
+    const handler = createHandler({ store, files, secret: LOCAL_GUEST_SECRET, adminUids, verifyOwner, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), ...(mail ? { sendMail: mail.sendMail, forgotCode: { enabled: true, linkBase: mail.linkBase } } : {}) });
     const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
     const reply = await handler({ requestContext: { http: { method: req.method, sourceIp: req.socket.remoteAddress } }, rawPath: requestUrl.pathname.slice(API_PREFIX.length) || '/', queryStringParameters: Object.fromEntries(requestUrl.searchParams), headers, body: body === null ? 'x'.repeat(64 * 1024 + 1) : body.length ? body.toString('utf8') : undefined });
     send(res, reply.statusCode, reply.body, reply.headers);
@@ -149,9 +172,13 @@ export async function createEmulatorBucketBackend({ root, origin, projectId = 'd
   const [{ getApps, initializeApp }, { getAuth }, { getFirestore }] = await Promise.all([import('firebase-admin/app'), import('firebase-admin/auth'), import('firebase-admin/firestore')]);
   const app = getApps()[0] || initializeApp({ projectId });
   const auth = getAuth(app), db = getFirestore(app);
+  const dir = path.join(root, '.local-buckets');
   return createLocalBucketBackend({
-    dir: path.join(root, '.local-buckets'), origin,
-    verifyOwner: async token => (await auth.verifyIdToken(token, true)).uid,
+    dir, origin,
+    // The email claim is needed to set an album code (400 NO_EMAIL otherwise), as with the live API.
+    verifyOwner: async token => { const claims = await auth.verifyIdToken(token, true); return { uid: claims.uid, email: claims.email || null }; },
+    // Forgotten code by email works locally against the outbox file. LOCAL_FORGOT_CODE=off shows the switched off state.
+    mail: process.env.LOCAL_FORGOT_CODE === 'off' ? null : localOutboxMailer({ dir, origin }),
     listAdminUids: async () => (await db.collection('platformAdmins').where('enabled', '==', true).get()).docs.map(d => d.id),
   });
 }

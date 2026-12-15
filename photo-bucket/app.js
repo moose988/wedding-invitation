@@ -14,6 +14,8 @@ import { qrCanvas, canvasBlob } from './qr.js';
 import { download, makeZip, photoFilename, splitZipParts, zipPartName } from './zip.js';
 import { createThumbQueue } from './thumb-queue.js';
 import { showPasscode } from './lock-screen.js';
+import { settleWithin } from './album-lock-copy.js';
+import { mountAlbumPrivacy } from './album-privacy.js';
 const app = document.getElementById('app'), mode = document.body.dataset.mode;
 const owner = mode !== 'guest';
 let totalPhotos = null, nextCursor = null, firstPageIds = new Set(), extraPages = false, thumbQueue, tileObserver, adapter, bucket, queue, photos = [], filter = '', queueStates = new Map(), galleryUrls = [], viewerUrl, editor, refreshing = false, pendingRefresh = false, disposed = false, sortOrder = 'newest', viewerId = '';
@@ -74,7 +76,7 @@ async function boot() {
     }
     else {
       owner ? renderOwner() : renderGuest(); bindCommon(); bindViewer(); bindSort();
-      if (owner) { bindOwner(); paintUsage(); await renderShare(); setInterval(autoRefresh, 5000); }
+      if (owner) { bindOwner(); mountPrivacy(); paintUsage(); await renderShare(); setInterval(autoRefresh, 5000); }
       else { bindGuest(); queue = uploadQueue({ adapter, bucketId: bucket.id, changed: onJobChange, transport: defaultTransport() }); listenToOtherTabs(); await loadQueue(); await queue.start(); await afterStatus(); }
       await refreshGallery();
     }
@@ -88,9 +90,24 @@ async function boot() {
 }
 // Album code (online owner page). Any photo call answered 423 ALBUM_LOCKED clears the gallery and shows the passcode screen.
 let lockPromise = null;
+// L7: the keypad shows at once. A lockout time that is still loading (a promise) is applied if it arrives within 3 s.
+// "Forgot code?" emails a reset link; the screen itself reacts to RESET_DISABLED and RESET_RATE_LIMITED.
 function requestUnlock(lockedOutUntil) {
-  lockPromise ||= (async () => showPasscode({ unlock: code => adapter.unlock(bucket.id, code), lockedOutUntil: await lockedOutUntil }))().finally(() => { lockPromise = null; });
+  lockPromise ||= showPasscode({
+    unlock: code => adapter.unlock(bucket.id, code),
+    requestReset: adapter.resetRequest ? () => adapter.resetRequest(bucket.id) : undefined,
+    lockedOutUntil: typeof lockedOutUntil?.then === 'function' ? settleWithin(lockedOutUntil, 3000, 0) : lockedOutUntil,
+  }).finally(() => { lockPromise = null; });
   return lockPromise;
+}
+// Album privacy settings and the reset notice: listed owners who are not admins, online buckets only.
+let privacy = null;
+function mountPrivacy() {
+  if (!online || !bucket.canUnlock || !adapter.setLock || privacy) return;
+  privacy = mountAlbumPrivacy({
+    adapter, panelSlot: $('#privacySlot'), noticeSlot: $('#noticeSlot'), getBucket: () => bucket,
+    onLockChange: locked => { bucket = { ...bucket, locked }; }, onDone: text => message(text),
+  });
 }
 const PHOTO_CALLS = ['photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
 function guardLock(base) {
@@ -120,7 +137,7 @@ function guardLock(base) {
 }
 let lockEpoch = 0, adminLockedView = false;
 function showAdminLocked() {
-  adminLockedView = true; lockEpoch += 1; revokeGallery(); viewerCache.clear(); adapter?.clearPhotoCache?.();
+  adminLockedView = true; lockEpoch += 1; revokeGallery(); viewerCache.clear(); adapter?.clearPhotoCache?.(); privacy?.destroy(); privacy = null;
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   app.setAttribute('aria-busy', 'false');
   app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><h1 dir="auto">${h(bucket.name)}</h1><strong lang="en">Locked by owner</strong><p lang="en">The owner of this album protects it with a private code. Only the owner can unlock it, so photos are not shown here. Ask the owner to open the album if you need access.</p><strong lang="ar" dir="rtl">الألبوم مقفل من قبل المالك</strong><p lang="ar" dir="rtl">يحمي مالك هذا الألبوم الصور برمز خاص. المالك وحده يستطيع فتحه، لذلك لا تظهر الصور هنا. اطلب من المالك فتح الألبوم إذا احتجت إلى الوصول.</p></div>`;
@@ -142,10 +159,10 @@ function renderGuest() {
   <section aria-labelledby="galleryHeading"><div class="pb-section-head"><h2 id="galleryHeading">Your moments</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar">${sortControl()}</div><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div></section><footer class="pb-powered-by">Powered by <a href="https://events.qdsystems.ae">QDsystems</a></footer>${dialogs()}`;
 }
 function renderOwner() {
-  app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header>${frozenNotice()}${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p>
+  app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto" tabindex="-1">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header><div id="noticeSlot"></div>${frozenNotice()}${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p>
   <div class="pb-owner-layout"><section aria-labelledby="galleryHeading"><div class="pb-section-head pb-gallery-head"><h2 id="galleryHeading">The photo collection</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar"><button type="button" id="zipButton">Download all as ZIP</button><button type="button" id="pauseButton">${bucket.paused ? 'Resume uploads' : 'Pause uploads'}</button>${bucket.canFreeze ? `<button type="button" id="freezeButton" class="pb-danger">${bucket.frozen ? 'Resume everything' : 'Pause everything'}</button>` : ''}${sortControl()}</div><p id="usageLine" class="pb-usage" role="status" hidden></p><p id="zipStatus" class="pb-subtle" role="status"></p><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div>
   </section>
-  <aside><section class="pb-panel pb-sharing" aria-labelledby="shareHeading"><h2 id="shareHeading">Invite their perspective</h2><div id="qrSlot" class="pb-qr-slot" role="status">Preparing QR code…</div><button type="button" id="copyLink">Copy guest link</button><a id="guestLink" class="pb-button" target="_blank" rel="noopener">Open guest page</a><button type="button" id="downloadQr">Download QR image</button><a class="pb-button" href="./photo-bucket-poster.html?bucket=${encodeURIComponent(bucket.id)}">Preview & print A5 card</a></section>
+  <aside><section class="pb-panel pb-sharing" aria-labelledby="shareHeading"><h2 id="shareHeading">Invite their perspective</h2><div id="qrSlot" class="pb-qr-slot" role="status">Preparing QR code…</div><button type="button" id="copyLink">Copy guest link</button><a id="guestLink" class="pb-button" target="_blank" rel="noopener">Open guest page</a><button type="button" id="downloadQr">Download QR image</button><a class="pb-button" href="./photo-bucket-poster.html?bucket=${encodeURIComponent(bucket.id)}">Preview & print A5 card</a></section><div id="privacySlot"></div>
   <details class="pb-panel pb-owner-details"><summary>Edit details</summary><form id="detailsForm"><label>Event title<input name="name" dir="auto" required maxlength="100" value="${h(bucket.name)}"></label><label>Date<input name="date" type="date" required value="${h(bucket.date)}"${bucket.canAdmin ? '' : ' readonly aria-describedby="dateLockNote"'}>${bucket.canAdmin ? '' : '<small id="dateLockNote" class="pb-subtle">Only a QD Events admin can change the date.</small>'}</label><label>Place<input name="location" dir="auto" required maxlength="160" value="${h(bucket.location)}"></label>${online && bucket.canAdmin ? `<label>Guest page &amp; card theme<select name="theme">${THEMES.map(([value, label]) => `<option value="${value}" ${value === themeOf(bucket) ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}${online && bucket.canAdmin ? `<label class="pb-switch"><input name="showUploaderNames" type="checkbox" ${bucket.showUploaderNames === true ? 'checked' : ''}> Show who uploaded each photo</label><label class="pb-switch"><input name="guestShowsDetails" type="checkbox" ${bucket.guestShowsDetails !== false ? 'checked' : ''}> Show the date and place on the guest page</label><label class="pb-switch"><input name="cardShowsDetails" type="checkbox" ${bucket.cardShowsDetails === true ? 'checked' : ''}> Show the date and place on the printed card</label>` : ''}<button type="submit" class="pb-primary">Save</button></form></details></aside></div>${dialogs()}`;
 }
 const sortControl = () => '<label class="pb-sort">Sort photos<select id="sortSelect"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>';
@@ -599,6 +616,7 @@ function syncDetails() {
   if (owner) { $('#pauseButton').textContent = bucket.paused ? 'Resume uploads' : 'Pause uploads'; paintUsage(); }
   if (owner && $('#frozenNotice')) $('#frozenNotice').hidden = !bucket.frozen;
   if (owner && $('#freezeButton')) $('#freezeButton').textContent = bucket.frozen ? 'Resume everything' : 'Pause everything';
+  privacy?.update();
 }
 async function renderPoster() {
   app.innerHTML = `<nav class="pb-poster-controls"><a class="pb-button" href="./photo-bucket-manage.html?bucket=${encodeURIComponent(bucket.id)}">Back to collection</a>${bucket.canAdmin ? `<label>Card design <select id="posterTemplate">${THEMES.map(([value, label], i) => `<option value="${value}">Template ${i + 1} · ${label}</option>`).join('')}</select></label><label class="pb-switch"><input type="checkbox" id="posterDetails" ${bucket.cardShowsDetails ? 'checked' : ''}> Date and place</label>` : ''}<button type="button" id="printPoster">Print</button><button type="button" class="pb-primary" id="downloadPoster">Download PDF</button></nav><article class="pb-poster" aria-label="A5 photo sharing table card"><img class="pb-floral pb-floral--tl" src="./photo-bucket/assets/botanical.svg" alt=""><img class="pb-floral pb-floral--br" src="./photo-bucket/assets/botanical.svg" alt=""><p class="pb-kicker">A collection of beautiful memories</p><h1>Share the moments</h1><h2 dir="auto">${h(bucket.name)}</h2><div class="pb-card-meta" id="cardMeta"${bucket.cardShowsDetails ? '' : ' hidden'}><span><span class="pb-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M8 14h2M14 14h2"/></svg></span> ${h(dateLabel(bucket.date))}</span><span><span class="pb-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></span> <bdi>${h(bucket.location)}</bdi></span></div><div id="posterQr"></div><div class="pb-card-instructions"><p class="pb-poster-scan">Scan to share your photos</p><p class="pb-card-note">Share with the hosts <span aria-hidden="true">·</span> No login needed</p></div></article><p class="pb-print-note" id="posterNote" role="status" aria-live="polite"></p><p class="pb-print-note">A5 portrait · Print at 100% with browser headers and footers off.</p>`;

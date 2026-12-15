@@ -77,6 +77,11 @@
       "permanent": false
     },
     {
+      "source": "/photo-bucket-reset.html",
+      "destination": "/photo-bucket-reset",
+      "permanent": false
+    },
+    {
       "source": "/send.html",
       "destination": "/send",
       "permanent": false
@@ -141,6 +146,10 @@
     {
       "source": "/photo-bucket-poster",
       "destination": "/photo-bucket-poster.html"
+    },
+    {
+      "source": "/photo-bucket-reset",
+      "destination": "/photo-bucket-reset.html"
     },
     {
       "source": "/send",
@@ -286,6 +295,15 @@
     },
     {
       "source": "/photo-bucket-poster",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    },
+    {
+      "source": "/photo-bucket-reset",
       "headers": [
         {
           "key": "Cache-Control",

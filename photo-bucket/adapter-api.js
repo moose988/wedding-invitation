@@ -14,7 +14,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Final outcomes: never retried. 507 BUCKET_FULL and 503 BUCKET_FROZEN would otherwise look like "server trouble".
 // Album code refusals are final too: 403 WRONG_CODE (triesLeft) and 429 ALBUM_LOCKED_OUT (retryAfter, up to 24 h) go to the
 // passcode screen as they are; retrying a 429 lockout would only inflate the server's 429 alarm.
-const finalFailure = (status, code) => status === 507 || code === 'BUCKET_FROZEN' || code === 'WRONG_CODE' || code === 'ALBUM_LOCKED_OUT';
+// The emailed reset is final too: 429 RESET_RATE_LIMITED waits up to an hour and must never be retried by itself, and 503
+// RESET_DISABLED is a setting, not trouble.
+const finalFailure = (status, code) => status === 507 || ['BUCKET_FROZEN', 'WRONG_CODE', 'ALBUM_LOCKED_OUT', 'RESET_RATE_LIMITED', 'RESET_DISABLED'].includes(code);
 
 // Album unlock token: one per bucket, tab-scoped (sessionStorage, never localStorage). The typed code is never stored.
 const unlockKey = bucketId => `photo-bucket:unlock:${bucketId}`;
@@ -46,7 +48,7 @@ async function call(method, path, { token, body, query, noWait, owner } = {}, wa
     error.status = response.status; error.code = data.code;
     if (data.code === 'ALBUM_LOCKED' || response.status === 423) { error.code = 'ALBUM_LOCKED'; if (owner) forgetUnlock(bucketOf(path)); }
     if (Number.isInteger(data.triesLeft)) error.triesLeft = data.triesLeft;
-    if (data.code === 'ALBUM_LOCKED_OUT') error.retryAfter = Number(data.retryAfter) || Number(response.headers.get('retry-after')) || 0;
+    if (data.code === 'ALBUM_LOCKED_OUT' || data.code === 'RESET_RATE_LIMITED') error.retryAfter = Number(data.retryAfter) || Number(response.headers.get('retry-after')) || 0;
     if (finalFailure(response.status, data.code)) throw error;
     const seconds = Number(response.headers.get('retry-after'));
     if ((response.status === 429 || data.code === 'BUSY') && Number.isFinite(seconds) && seconds > 0) {
@@ -174,6 +176,11 @@ export function ownerAdapterApi(user) {
     async setLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock`, { body: { code } }); rememberUnlock(id, r); return r; },
     async changeLock(bucketId, code, newCode) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/change`, { body: { code, newCode } }); rememberUnlock(id, r); return r; },
     async removeLock(bucketId, code) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/remove`, { body: { code } }); forgetUnlock(id); return r; },
+    // Forgotten code. The link token goes in the POST body only, never in a URL. reset() unlocks the caller for this tab.
+    resetRequest: bucketId => api('POST', `/b/${validId(bucketId)}/lock/reset-request`, { body: {} }),
+    resetPreview: (bucketId, token) => api('POST', `/b/${validId(bucketId)}/lock/reset-preview`, { body: { token } }),
+    async resetLock(bucketId, token, newCode, ownersVersion) { const id = validId(bucketId); const r = await api('POST', `/b/${id}/lock/reset`, { body: { token, newCode, ownersVersion } }); rememberUnlock(id, r); return r; },
+    ackNotice: (bucketId, at) => api('POST', `/b/${validId(bucketId)}/lock/notice/ack`, { body: { at } }),
     clearPhotoCache,
     hasUnlock: bucketId => Boolean(unlockTokenFor(validId(bucketId))),
     update: (bucketId, input) => api('PATCH', `/b/${validId(bucketId)}`, { body: { ...details(input), ...(typeof input?.showUploaderNames === 'boolean' ? { showUploaderNames: input.showUploaderNames } : {}), ...(typeof input?.cardShowsDetails === 'boolean' ? { cardShowsDetails: input.cardShowsDetails } : {}), ...(typeof input?.guestShowsDetails === 'boolean' ? { guestShowsDetails: input.guestShowsDetails } : {}) } }),

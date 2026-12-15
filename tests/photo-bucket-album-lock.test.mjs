@@ -85,10 +85,10 @@ test('setLock and changeLock keep the returned token; removeLock drops it', asyn
   assert.match(calls[0].url, /\/lock\/remove$/);
 });
 
-test('passcode screen source: flag off, no storage or logging of digits, reduced motion respected', async () => {
+test('passcode screen source: Forgot code shown when a reset callback is given, no storage or logging of digits, reduced motion respected', async () => {
   const src = await readFile(new URL('../photo-bucket/lock-screen.js', import.meta.url), 'utf8');
-  assert.match(src, /export const FORGOT_CODE_ENABLED = false/);
-  assert.match(src, /id="forgotCodeButton"\$\{FORGOT_CODE_ENABLED \? '' : ' hidden'\}/);
+  // W5 replaced the build flag: the button is offered and reacts to RESET_DISABLED (see photo-bucket-album-privacy.test.mjs).
+  assert.match(src, /id="forgotCodeButton"\$\{requestReset \? '' : ' hidden'\}/);
   assert.doesNotMatch(src, /console\.|localStorage\.setItem\([^)]*(digits|code)/);
   const css = await readFile(new URL('../photo-bucket/styles.css', import.meta.url), 'utf8');
   assert.match(css, /prefers-reduced-motion:no-preference\)\s*\{\s*\.pb-lock\.is-shaking/);

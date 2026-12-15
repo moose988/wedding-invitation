@@ -12,15 +12,15 @@ const namesShown = m => m.showUploaderNames !== false; // missing means on, for 
 // With names off, a customer gets nothing that tells contributors apart: no name and no contributor id. Admins and the
 // guest who took the photo always see both.
 const photoFor = (a, meta) => (a.role === 'guest' ? publicPhoto : a.isAdmin || namesShown(meta) ? ownerPhoto : p => { const { name, contributorId, ...rest } = ownerPhoto(p); return rest; });
-const deletedView = d => ({ deletedId: d.deletedId, photoId: d.id, name: d.name, contributorId: d.contributorId, actorUid: d.actorUid, actorRole: d.actorRole, deletedAt: d.deletedAt, size: d.size, createdAt: d.createdAt, backupState: d.backupState, restorable: d.backupState === 'done' && !d.restoredAt, restoredAt: d.restoredAt ?? null, restoredBy: d.restoredBy ?? null, earlier: d.earlier || [] });
-// A backup finishing after the owner's delete then hides the original. Restore waits out that one function run (120 s).
-const LATE_BACKUP_MS = 130 * 1000;
+const deletedView = d => ({ deletedId: d.deletedId, photoId: d.id, name: d.name, contributorId: d.contributorId, actorUid: d.actorUid, actorRole: d.actorRole, deletedAt: d.deletedAt, size: d.size, createdAt: d.createdAt, backupState: d.backupState, restorable: !d.restoredAt, restoredAt: d.restoredAt ?? null, restoredBy: d.restoredBy ?? null, earlier: d.earlier || [] });
+const available = (d, now) => d && !d.restoredAt && !d.purging && (d.purgeAt === undefined || d.purgeAt > now);
+const undoable = (m, now) => m?.status === 'deleting' && !m.demo && m.deletionId && !m.purging && m.purgeAt > now;
 const validTheme = value => ["olive", "garden", "memories", "twilight", "gender_reveal", "baby_shower"].includes(value);
 const publicMeta = m => ({ theme: m.theme ?? "olive", cardShowsDetails: m.cardShowsDetails === true, guestShowsDetails: m.guestShowsDetails !== false, id: m.bucketId, name: m.name, date: m.date, location: m.location, showUploaderNames: namesShown(m), paused: Boolean(m.paused), demo: m.demo === true, expiresAt: m.expiresAt ?? null, createdAt: m.createdAt, updatedAt: m.updatedAt });
 const PAUSED_MESSAGE = 'This photo collection is paused until the event. Please check back later.';
 const uploadId = value => { if (!/^[a-f0-9]{32}$/.test(value || '')) throw new HttpError(400, 'Invalid upload.', 'INVALID_UPLOAD'); return value; };
 const photoId = value => { if (!validId(value)) throw new HttpError(400, 'Invalid photo.', 'INVALID_PHOTO_ID'); return value; };
-const noBucket = () => new HttpError(404, 'This photo collection does not exist.', 'BUCKET_NOT_FOUND');
+const noBucket = () => new HttpError(404, 'This collection is not available.', 'BUCKET_NOT_FOUND');
 const pageArgs = query => {
   const limit = query.limit === undefined ? LIMITS.pageDefault : Number(query.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMITS.pageMax) throw new HttpError(400, `limit must be 1 to ${LIMITS.pageMax}.`, 'INVALID_LIMIT');
@@ -84,14 +84,15 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   // The bucket's own rules, applied after we know who is asking. Order matters: strangers learn nothing about its state.
   function assertUsable(meta, a, method, rest) {
     const adminDelete = a?.isAdmin && method === 'DELETE' && rest === '';
-    if (!meta || (meta.status === 'deleting' && !adminDelete)) throw noBucket();
+    if (!meta || meta.status === 'deleting') throw noBucket();
     if (expired(meta) && !adminDelete) throw new HttpError(410, 'This demo has expired.', 'BUCKET_EXPIRED');
     if (meta.frozen && !(a?.isAdmin && ADMIN_ROUTE.test(`${method} ${rest}`))) throw new HttpError(503, PAUSED_MESSAGE, 'BUCKET_FROZEN');
   }
   async function loadFor(a, id, method, rest) {
     if (a.role === 'guest' && a.bucketId !== id) throw new HttpError(401, 'Reopen the photo link to continue.', 'TOKEN_WRONG_BUCKET');
-    const meta = await store.getMeta(id, { consistent: a.role === 'owner' });
-    if (!meta) throw noBucket();
+    const meta = await store.getMeta(id, { consistent: true });
+    if (a.isAdmin && method === 'POST' && rest === '/undo-delete' && undoable(meta, now())) return meta;
+    if (!meta || meta.status === 'deleting') throw noBucket();
     if (a.role === 'owner' && !a.isAdmin && !(meta.owners || []).includes(a.uid)) throw new HttpError(403, 'This account cannot manage this event.', 'NOT_AN_OWNER');
     assertUsable(meta, a, method, rest);
     return meta;
@@ -129,35 +130,36 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
         const before = await store.getDeleted(bid, `${pid}.${photo.uploadId}`);
         const earlier = before ? [...(before.earlier || []), { actorUid: before.actorUid, deletedAt: before.deletedAt, restoredAt: before.restoredAt ?? null, restoredBy: before.restoredBy ?? null }].slice(-20) : [];
         await store.hidePhoto({ bucketId: bid, shards: meta.shards, photo, actor: a, stamp: now(), earlier });
-        // With a backup, the original goes (expiring under the main bucket's lifecycle) and the thumbnail stays for a
-        // restore. Without one, nothing is touched: the backup function hides the original once its copy exists.
-        if (photo.backupState === 'done') await files.remove([photo.imageKey]).catch(error => console.error(JSON.stringify({ hideOriginal: pid, error: error.name })));
         return;
       } catch (error) { if (error.reason !== 'item') throw error; } // changed under us, for example its backup just finished: look again
     }
     throw new HttpError(409, 'This photo changed. Reload and try again.', 'REVISION_CONFLICT');
   }
 
-  async function restorePhoto(a, meta, deletedId) {
-    const bid = meta.bucketId, d = await store.getDeleted(bid, deletedId);
-    if (!d) throw new HttpError(404, 'Photo not found.', 'PHOTO_NOT_FOUND');
-    if (d.restoredAt) throw new HttpError(409, 'This photo was already restored.', 'ALREADY_RESTORED');
-    const notReady = () => new HttpError(409, 'This photo has no backup copy yet. Try again later.', 'BACKUP_NOT_READY');
-    if (d.backupState !== 'done' || !d.backupKey || (d.lateBackupAt && now() - d.lateBackupAt < LATE_BACKUP_MS)) throw notReady();
+  async function restorePhoto(a, meta, deletedId, generation) {
+    const bid = meta.bucketId;
+    let d = await store.getDeleted(bid, deletedId);
+    if (!available(d, now()) || (generation && d.deletionId !== generation)) throw new HttpError(404, 'Photo not found.', 'PHOTO_NOT_FOUND');
     if (await store.getPhoto(bid, d.id)) throw new HttpError(409, 'A newer photo is in its place. Delete that one first.', 'PHOTO_EXISTS');
-    if ((await store.readCounters(bid, { consistent: true })).freeBytes < d.backupSize + (d.thumbSize || 0)) throw full();
-    if (!await files.restoreFromBackup(d.backupKey, d.imageKey)) throw new HttpError(410, 'The backup copy of this photo is gone.', 'BACKUP_MISSING');
-    try { await store.restorePhoto({ bucketId: bid, shards: meta.shards, deleted: d, actor: a, stamp: now() }); }
+    if (d.purgeAt === undefined) d = await store.migrateDeleted(bid, d, now());
+    // Older deployments hid backed up originals with a delete marker.
+    const original = d.legacy && await files.head(d.imageKey);
+    const fallback = d.legacy && !original;
+    if (fallback || (original && original.size !== d.size && original.size === d.backupSize)) {
+      if (!d.backupKey) throw new HttpError(409, 'Backup not ready.', 'BACKUP_NOT_READY');
+      d = { ...d, size: d.backupSize, bytes: d.backupSize + (d.thumbSize || 0), restoredFromBackup: true };
+    }
+    if ((await store.readCounters(bid, { consistent: true })).freeBytes < d.bytes) throw full();
+    if (!available(d, now())) throw new HttpError(404, 'Photo not found.', 'PHOTO_NOT_FOUND');
+    if (fallback && !await files.restoreFromBackup(d.backupKey, d.imageKey)) throw new HttpError(410, 'The backup copy of this photo is gone.', 'BACKUP_MISSING');
+    const stamp = now();
+    try { await store.restorePhoto({ bucketId: bid, shards: meta.shards, deleted: d, actor: a, stamp }); }
     catch (error) {
       if (!error.conflict) throw error;
-      // A parallel restore may have just won, with this very key. Hide it again only if no live photo holds this upload.
-      const live = await store.getPhoto(bid, d.id);
-      if (live?.uploadId === d.uploadId) throw new HttpError(409, 'This photo was already restored.', 'ALREADY_RESTORED');
-      await files.remove([d.imageKey]).catch(hideError => console.error(JSON.stringify({ hideRestoredCopy: d.id, error: hideError.name })));
       if (error.reason === 'full') throw full();
       throw new HttpError(409, 'This photo changed. Reload and try again.', 'REVISION_CONFLICT');
     }
-    return ownerPhoto(await store.getPhoto(bid, d.id));
+    return ownerPhoto({ ...d, revision: d.revision + 1, updatedAt: stamp });
   }
 
   async function commit(a, meta, pid, body) {
@@ -170,6 +172,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       if (!Number.isInteger(body.expectedRevision)) throw new HttpError(409, 'This photo already exists.', 'PHOTO_EXISTS');
       if (existing.revision !== body.expectedRevision) throw new HttpError(409, 'This photo changed in another tab. Reopen it before saving.', 'REVISION_CONFLICT');
     } else if (meta.paused) throw paused();
+    if (await store.getDeleted(bid, pid + '.' + id)) throw new HttpError(409, 'Upload already used.', 'PHOTO_EXISTS');
     const sourceImage = objectKeys.incomingImage(bid, pid, id), sourceThumb = objectKeys.incomingThumb(bid, pid, id);
     const lost = async () => { const winner = await store.getPhoto(bid, pid); if (same(winner)) return publicPhoto(winner); throw new HttpError(400, 'The upload did not finish. Please retry.', 'UPLOAD_INCOMPLETE'); };
     const [size, thumbSize] = await Promise.all([inspect(sourceImage, { maxBytes: LIMITS.fileBytes, maxEdge: LIMITS.edge }), inspect(sourceThumb, { maxBytes: LIMITS.thumbBytes, maxEdge: 640 })]);
@@ -233,7 +236,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (query.uid !== undefined && (!a.isAdmin || !validUid(query.uid))) throw new HttpError(a.isAdmin ? 400 : 403, 'Only the main admin can list another account.', a.isAdmin ? 'INVALID_OWNER' : 'ADMIN_ONLY');
     const page = pageArgs(query);
     const { ids, nextCursor } = await store.listBuckets({ uid: query.uid ?? (a.isAdmin ? null : a.uid), limit: Math.min(page.limit, 50), cursor: page.cursor });
-    const metas = (await store.getMetas(ids)).filter(m => a.isAdmin || (m.status !== 'deleting' && !expired(m) && (m.owners || []).includes(a.uid)));
+    const metas = (await store.getMetas(ids)).filter(m => m.status !== 'deleting' && (a.isAdmin || (!expired(m) && (m.owners || []).includes(a.uid))));
     return reply(200, { items: await Promise.all(metas.map(m => view(a, m))), nextCursor });
   }
 
@@ -436,13 +439,19 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
 
   async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
+    if (method === 'POST' && rest === '/undo-delete') {
+      needAdmin(a);
+      if (!undoable(meta, now())) throw noBucket();
+      await store.undoDelete(bid, meta, now());
+      return reply(204);
+    }
     // Blind admin operations bypass the photo gates, but still pass the freeze check in loadFor.
     if (method === 'GET' && rest === '/deleted/count') {
       needAdmin(a);
       const started = now();
       let deleted = 0, restorable = 0, cursor;
       do {
-        const page = await store.deletedCounts(bid, cursor);
+        const page = await store.deletedCounts(bid, cursor, now());
         deleted += page.deleted;
         restorable += page.restorable;
         cursor = page.nextCursor;
@@ -530,13 +539,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (method === 'POST' && rest === '/backups/redrive') {
       needAdmin(a);
       // The cursor is sealed: the store's own one holds photo ids and times, which a locked album must not show.
-      const scope = `redrive:${bid}`, { items, nextCursor } = await store.listUnbacked(bid, pageArgs({ limit: body.limit ?? 50, cursor: openCursor(secret, body.cursor, scope) }));
+      const scope = `redrive:${bid}`, { items, nextCursor } = await store.listUnbacked(bid, { ...pageArgs({ limit: body.limit ?? 50, cursor: openCursor(secret, body.cursor, scope) }), now: now() });
       await Promise.all(items.map(p => files.touch(p.imageKey)));
       return reply(200, { queued: items.length, nextCursor: sealCursor(secret, nextCursor, scope) });
     }
     // Brings back every restorable deleted photo, at most 50 records and about 20 seconds a call; pass nextCursor back until
     // it is null. Not gated by the album code, because it answers with counts only. Each photo follows the single restore's
-    // rules (quota, backup ready), and one that cannot come back is skipped, so a repeat restores nothing twice. A frozen
+    // rules (quota, deadline), and one that cannot come back is skipped, so a repeat restores nothing twice. A frozen
     // bucket is refused before the route (503 BUCKET_FROZEN), so no backup is ever copied for a restore that cannot land.
     if (method === 'POST' && rest === RESTORE_ALL) {
       needAdmin(a);
@@ -544,12 +553,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       let { items, nextCursor } = await store.listDeleted(bid, { limit: 50, cursor: openCursor(secret, body.cursor, scope) }), restored = 0, skipped = 0;
       for (const [i, d] of items.entries()) {
         if (i > 0 && now() - started >= RESTORE_ALL_MS) { nextCursor = store.deletedCursor(items[i - 1].deletedId); break; }
-        try { await restorePhoto(a, meta, d.deletedId); restored += 1; }
+        if (!available(d, now())) continue;
+        try { await restorePhoto(a, meta, d.deletedId, d.deletionId); restored += 1; }
         catch (error) { if (!(error instanceof HttpError)) throw error; skipped += 1; }
       }
       return reply(200, { restored, skipped, nextCursor: sealCursor(secret, nextCursor, scope) });
     }
-    if (method === 'GET' && rest === '/deleted') { needAdmin(a); const { items, nextCursor } = await store.listDeleted(bid, pageArgs(query)); return reply(200, { items: items.map(deletedView), nextCursor }); }
+    if (method === 'GET' && rest === '/deleted') { needAdmin(a); const { items, nextCursor } = await store.listDeleted(bid, pageArgs(query)); return reply(200, { items: items.filter(d => available(d, now())).map(deletedView), nextCursor }); }
     if ((m = rest.match(/^\/deleted\/([^/]+)\/restore$/)) && method === 'POST') {
       needAdmin(a);
       if (!/^[a-zA-Z0-9_-]{1,80}\.[a-f0-9]{32}$/.test(m[1])) throw new HttpError(400, 'Invalid photo.', 'INVALID_PHOTO_ID');
@@ -728,6 +738,17 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       }
       const songPath = path.match(/^\/events\/([^/]+)(\/song(?:\/uploads|\/commit)?)?$/);
       if (songPath) return await songRoute(event, method, songPath, body);
+      if (method === 'GET' && path === '/admin/trash') {
+        needAdmin(await authenticate(event.headers || {}));
+        const { limit, cursor } = pageArgs(query);
+        const page = await store.listPurgeQueue({ limit: Math.min(limit, 50), cursor });
+        const metas = (await store.getMetas(page.ids)).filter(m => undoable(m, now()));
+        const items = await Promise.all(metas.map(async m => ({
+          id: m.bucketId, name: m.name, date: m.date, deletedAt: m.deleteRequestedAt, purgeAt: m.purgeAt,
+          photoCount: (await store.readCounters(m.bucketId, { consistent: true })).photoCount,
+        })));
+        return reply(200, { items, nextCursor: page.nextCursor });
+      }
       if (path === '/admin/backups') {
         if (method !== 'GET') throw new HttpError(404, 'Not found.', 'NOT_FOUND');
         const a = await authenticate(event.headers || {});
@@ -745,7 +766,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       const id = match[1], rest = match[2] || '';
       if (!validBucketId(id)) throw noBucket();
       if ((method === 'GET' && rest === '/public') || (method === 'POST' && rest === '/guest')) {
-        const meta = await store.getMeta(id);
+        const meta = await store.getMeta(id, { consistent: true });
         assertUsable(meta, null, method, rest);
         return rest === '/public' ? reply(200, publicMeta(meta)) : await mint(event, id, body);
       }

@@ -65,12 +65,13 @@ const buckets = { rows: [], loaded: false, backups: new Map(), retrying: new Set
 
 function buildBuckets() {
   const host = $("adminBuckets");
-  host.innerHTML = `<div class="admin-panel__head"><div><h2 id="adminBucketsTitle">Photo Buckets</h2><p>Every photo bucket on the platform. A bucket is flagged when it is more than 48 hours past its event.</p></div><button class="primary-button" id="bucketCreate" type="button">Create photo bucket</button></div>
+  host.innerHTML = `<div class="admin-panel__head"><div><h2 id="adminBucketsTitle">Photo Buckets</h2><p>Every photo bucket on the platform. A bucket is flagged when it is more than 48 hours past its event.</p></div><button class="secondary-button" style="min-height:44px" id="bucketTrash" type="button">Trash</button><button class="primary-button" id="bucketCreate" type="button">Create photo bucket</button></div>
     <div class="workspace-controls"><label class="search-field"><span class="sr-only">Search photo buckets</span><input id="bucketSearch" type="search" placeholder="Search by name or location" /></label><label class="sort-field">Show <select id="bucketFilter"><option value="all">All buckets</option><option value="overdue">Overdue only</option><option value="backups">Failed backups</option><option value="demo">Demos only</option></select></label></div>
     <p class="admin-alert" id="overdueAlert" role="status" hidden></p>
     <p class="workspace-status" id="bucketStatus" role="status">Loading photo buckets…</p>
     <button class="secondary-button" id="bucketRetry" type="button" hidden>Try again</button>
     <div class="wedding-grid" id="bucketList">${skeleton.cards(3, "Loading photo buckets…")}</div>`;
+  $("bucketTrash").addEventListener("click", openBucketTrash);
   $("bucketCreate").addEventListener("click", () => {
     ctx.openCreate();
     const radio = document.querySelector('#weddingForm [name="eventCategory"][value="photo_bucket"]');
@@ -185,15 +186,43 @@ function dialogShell(id, html) {
   return dialog;
 }
 
+async function openBucketTrash() {
+  const dialog = dialogShell("bucketTrashDialog", `<div class="workspace-modal"><header><h2>Deleted photo buckets</h2><button class="icon-close" style="min-width:44px;min-height:44px" type="button" data-dialog-close aria-label="Close">×</button></header>
+    <div class="workspace-modal__body"><p role="status">Loading deleted buckets…</p><div data-trash-list></div></div></div>`);
+  const status = dialog.querySelector('[role="status"]'), list = dialog.querySelector("[data-trash-list]");
+  try {
+    const adapter = await createOwnerAdapter(ctx.user), rows = await adapter.trash();
+    status.textContent = rows.length ? "You can undo deletion for 72 hours." : "Trash is empty.";
+    list.innerHTML = rows.map(row => `<article><h3 dir="auto">${esc(row.name)}</h3>
+      <p>${esc(row.date)} · ${esc(row.photoCount)} photos</p>
+      <p>Deleted ${esc(timeText(row.deletedAt))}<br>Permanent deletion ${esc(timeText(row.purgeAt))}</p>
+      <button class="secondary-button" style="min-height:44px" type="button" data-undo="${esc(row.id)}">Undo delete</button></article>`).join("");
+    list.addEventListener("click", async event => {
+      const button = event.target.closest("[data-undo]");
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      try {
+        await adapter.undoDelete(button.dataset.undo);
+        button.closest("article").remove();
+        status.textContent = "Photo bucket restored.";
+        await loadBuckets();
+      } catch (error) {
+        status.textContent = error?.message || "The bucket could not be restored.";
+        button.disabled = false;
+      }
+    });
+  } catch (error) { status.textContent = error?.message || "Trash could not load."; }
+}
+
 function openBucketDelete(bucket) {
   const phrase = `DELETE ${bucket.id}`;
-  const dialog = dialogShell("bucketDeleteDialog", `<form class="workspace-modal workspace-modal--small"><header><div><p class="workspace-kicker">Permanent action</p><h2>Delete photo bucket?</h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p>This permanently removes <strong>${esc(bucket.name)}</strong> and every photo in it. It cannot be undone, and the data is gone within about five minutes.</p><p>Type <strong>${esc(phrase)}</strong> to continue.</p><label>Confirmation<input name="phrase" autocomplete="off" /></label><p class="form-error" role="alert"></p></div><footer><button class="secondary-button" type="button" data-dialog-close>Cancel</button><button class="danger-button" type="submit">Delete permanently</button></footer></form>`);
+  const dialog = dialogShell("bucketDeleteDialog", `<form class="workspace-modal workspace-modal--small"><header><div><p class="workspace-kicker">Photo Buckets</p><h2>Delete photo bucket?</h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p><strong>${esc(bucket.name)}</strong></p><p>${bucket.demo ? "Deleting this demo permanently removes its photos. This cannot be undone." : "This bucket will be hidden right away. An admin can undo this within 72 hours. After that, all photos and backups are deleted for good."}</p><p>Type <strong>${esc(phrase)}</strong> to continue.</p><label>Confirmation<input name="phrase" autocomplete="off" /></label><p class="form-error" role="alert"></p></div><footer><button class="secondary-button" type="button" data-dialog-close>Cancel</button><button class="danger-button" type="submit">Delete bucket</button></footer></form>`);
   const form = dialog.querySelector("form"), error = form.querySelector(".form-error");
   form.addEventListener("submit", async submit => {
     submit.preventDefault();
     if (form.elements.phrase.value !== phrase) { error.textContent = `Type “${phrase}” exactly to delete.`; return; }
     const go = form.querySelector('[type="submit"]'); go.disabled = true; error.textContent = "";
-    try { await (await createOwnerAdapter(ctx.user)).deleteBucket(bucket.id); buckets.rows = buckets.rows.filter(b => b.id !== bucket.id); dialog.close(); renderBuckets(); ctx.flash("Photo bucket deleted. Its data is removed within about five minutes."); }
+    try { await (await createOwnerAdapter(ctx.user)).deleteBucket(bucket.id); buckets.rows = buckets.rows.filter(b => b.id !== bucket.id); dialog.close(); renderBuckets(); ctx.flash(bucket.demo ? "Demo deleted." : "Photo bucket moved to Trash."); }
     catch (failure) { error.textContent = failure?.message || "The bucket could not be deleted."; go.disabled = false; }
   });
 }
@@ -203,7 +232,7 @@ const RESTORE_NOTES = { BACKUP_NOT_READY: "The backup is still being made. Try a
 let stopDeletedChecks;
 async function openDeletedPhotos(bucket) {
   stopDeletedChecks?.();
-  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">${bucket.demo === true ? "" : "Photo names are never shown to QD staff. "}Restoring puts photos back into the event without downloading them. Each photo uses its saved <strong>quality 80 backup copy</strong>, not the original file. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus"></p>
+  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">${bucket.demo === true ? "" : "Photo names are never shown to QD staff. "}Restoring puts photos back into the event without downloading them. You can restore deleted photos for 72 hours. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus"></p>
     <button class="primary-button" type="button" id="restoreAll">Restore all deleted photos</button>
     <div id="restorePrompt" hidden>
       <p>Restore all deleted photos? Photos that cannot come back are skipped.</p>
@@ -349,7 +378,7 @@ async function openDeletedPhotos(bucket) {
       const result = await adapter.restoreDeleted(bucket.id, button.dataset.restore);
       await refresh();
       if (bucket.locked || !list.querySelector("table")) return;
-      status.textContent = result?.alreadyRestored ? "This photo was already restored." : "Photo restored from its quality 80 backup copy.";
+      status.textContent = result?.alreadyRestored ? "This photo was already restored." : "Photo restored.";
     }
     catch (error) {
       if (error?.code === "ALBUM_LOCKED") return showLocked();

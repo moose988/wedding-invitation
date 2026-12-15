@@ -2,7 +2,7 @@
 // through a real HTTP server with the same routes the browser uses. No Firebase or AWS is needed here.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -157,5 +157,51 @@ test('simultaneous local uploads persist without racing on the object index', as
   } finally {
     await s?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('local trash hides guest mint, permits undo and purges only unshared blobs after 72 hours without a listener', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pb-retention-')), origin = 'http://localhost';
+  const backend = await createLocalBucketBackend({ dir, origin, sweepEveryMs: 0,
+    verifyOwner: async token => token, listAdminUids: async () => ['admin-uid'] });
+  async function request(method, route, body, token = 'admin-uid') {
+    const binary = Buffer.isBuffer(body), bytes = binary ? body : Buffer.from(JSON.stringify(body || {}));
+    const req = Object.assign([bytes], { method, socket: {}, headers: { 'content-length': bytes.length, authorization: 'Bearer ' + token } });
+    const res = { writeHead(status) { this.status = status; }, end(data) { this.body = data && JSON.parse(data); } };
+    await backend.handle(req, res, new URL(binary ? route : API_PREFIX + route, origin));
+    await backend.idle();
+    return res;
+  }
+  try {
+    const image = await jpeg(800, 600), thumb = await jpeg(120, 90);
+    async function upload() {
+      const made = await request('POST', '/owner/create', { name: 'Local', date: '2026-12-01', location: 'Here', gb: 15, owners: ['customer-uid'] });
+      assert.equal(made.status, 201);
+      const id = made.body.id, base = '/b/' + id;
+      const { token } = (await request('POST', base + '/guest')).body;
+      const grant = (await request('POST', base + '/uploads', { photoId: 'p1', size: image.length, thumbSize: thumb.length }, token)).body;
+      await request('PUT', grant.image.url, image);
+      await request('PUT', grant.thumbnail.url, thumb);
+      assert.equal((await request('POST', base + '/photos/p1/commit', { uploadId: grant.uploadId }, token)).status, 200);
+      return id;
+    }
+    const first = await upload(), second = await upload(), base = '/b/' + first;
+    assert.equal((await request('DELETE', base + '?confirm=' + first)).status, 202);
+    assert.equal((await request('POST', base + '/guest')).status, 404);
+    assert.equal((await request('GET', '/admin/trash')).body.items[0].id, first);
+    assert.equal((await request('POST', base + '/undo-delete')).status, 204);
+    const blobs = () => readdir(path.join(dir, 'blobs'));
+    const originals = await blobs();
+    assert.ok(originals.length >= 2);
+    for (const id of [first, second]) {
+      await backend.store.markDeleting(id, await backend.store.getMeta(id), { queue: true, stamp: Date.now() - 72 * 3600000 });
+      await backend.sweep();
+      assert.equal(await backend.store.getMeta(id), undefined);
+      assert.deepEqual(await blobs(), id === first ? originals : []);
+    }
+  } finally {
+    await backend.idle();
+    backend.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

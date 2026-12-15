@@ -80,7 +80,7 @@ test('overdue is derived from the event date and only shown to admins', async ()
   const admin = await h.call('GET', `/b/${id}`, { token: 'admin-token' });
   assert.equal(admin.body.overdue, true); assert.equal(admin.body.overdueAt, Date.parse('2026-12-04T00:00:00Z'));
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).body.overdue, undefined);
-  now += 400 * 86400000; // a year on it is still only a flag
+  now += 71 * 3600000;
   await createDemoSweep({ store: h.store, files: h.files, now: () => now })();
   await createAdminSweep({ store: h.store, files: h.files })();
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'admin-token' })).status, 200);
@@ -372,7 +372,7 @@ test('demo buckets: owner and admin deletes hide the photo, release quota, write
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: a.token })).body.items.length, 0);
   assert.equal((await h.call('GET', `/b/${id}/photos/p1/url`, { token: 'customer-token' })).status, 404);
   const t = counterTotals(h.dynamo, id); assert.equal(t.bytes, 0); assert.equal(t.photos, 0); assert.equal(t.backupBytes, backupBytes);
-  assert.equal(h.files.current(p1.imageKey), null, 'original hidden');
+  assert.deepEqual(h.files.current(p1.imageKey).body, p1.image);
   assert.ok(h.files.photos.get(p1.imageKey).some(v => !v.marker));
   assert.ok(h.files.current(p1.thumbKey), 'thumbnail stays for a restore');
   assert.ok(h.files.currentBackup(p1.backupKey)); assert.ok(h.files.currentBackup(p2.backupKey));
@@ -384,15 +384,15 @@ test('demo buckets: owner and admin deletes hide the photo, release quota, write
   assert.deepEqual([byId.p2.actorUid, byId.p2.actorRole, byId.p2.restorable], ['admin-uid', 'admin', true]);
 });
 
-test('customer photo backups survive admin and demo sweeps', async () => {
+test('customer photo backups survive sweeps before expiry', async () => {
   let now = 1_800_000_000_000;
   const h = harness({ clock: () => now }), { id, a } = await ready(h);
   const p1 = await committed(h, id, a, 'p1');
   await backupAll(h, [p1.imageKey]);
   assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204);
-  // Nothing expires these: no TTL on the record, and a very long time later it is all still there.
+  // Explicit sweep only. No DynamoDB TTL.
   assert.equal(records(h, id, 'DELETED#').every(r => r.ttl === undefined), true);
-  now += 400 * 86400000;
+  now += 71 * 3600000;
   await createAdminSweep({ store: h.store, files: h.files, now: () => now })({}); await createDemoSweep({ store: h.store, files: h.files, now: () => now })({});
   assert.ok(h.files.currentBackup(p1.backupKey)); assert.equal(records(h, id, 'DELETED#').length, 1);
 });
@@ -407,27 +407,27 @@ test('customers and guests cannot read deleted records or restore', async () => 
   assert.equal((await h.call('POST', `/b/${id}/deleted/p9.${'a'.repeat(32)}/restore`, { token: 'admin-token' })).status, 404);
   assert.equal((await h.call('GET', `/b/${id}/trash`, { token: 'admin-token' })).status, 404, 'the old route is gone');
 });
-test('restore brings back the quality-80 backup copy, charges quota, and keeps the audit trail', async () => {
+test('restore brings back the original, charges quota, and removes retention records', async () => {
   const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]);
-  const copy = h.files.currentBackup(p.backupKey);
+  const copy = { size: p.image.length, body: p.image };
   await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   const back = await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' });
   assert.equal(back.status, 200, JSON.stringify(back.body));
-  assert.equal(back.body.restoredFromBackup, true); assert.equal(back.body.size, copy.size); assert.equal(back.body.revision, 2); assert.equal(back.body.backupState, 'done');
-  assert.deepEqual(h.files.current(p.imageKey).body, copy.body, 'the photo is now the backup copy');
+  assert.equal(back.body.restoredFromBackup, undefined); assert.equal(back.body.size, copy.size); assert.equal(back.body.revision, 2); assert.equal(back.body.backupState, 'done');
+  assert.deepEqual(h.files.current(p.imageKey).body, copy.body, 'the original survives');
   assert.ok(h.files.currentBackup(p.backupKey), 'the backup stays');
   assert.equal(counterTotals(h.dynamo, id).bytes, copy.size + p.thumb.length); assert.equal(counterTotals(h.dynamo, id).photos, 1);
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: a.token })).body.items[0].size, copy.size);
-  assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).body.code, 'ALREADY_RESTORED');
+  assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).status, 404);
   let [rec] = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' });
-  assert.equal(rec.restoredBy, 'admin-uid'); assert.equal(rec.restorable, false);
+  assert.equal(rec, undefined); assert.equal(records(h, id, 'RETENTION#').length, 0);
   // The copy event from the restore must not hide or re-back-up anything.
   assert.deepEqual((await backupAll(h, [p.imageKey])).batchItemFailures, []); assert.ok(h.files.current(p.imageKey));
-  // Delete again: the earlier delete stays in the record.
+  // A new deletion gets a fresh window.
   await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   [rec] = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' });
-  assert.equal(rec.restorable, true); assert.equal(rec.earlier.length, 1); assert.equal(rec.earlier[0].restoredBy, 'admin-uid');
+  assert.equal(rec.restorable, true); assert.equal(rec.earlier.length, 0);
   await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' });
   // A guest then deleting the restored photo erases it fully, audit record and backup too (rule 1).
   assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: a.token })).status, 204);
@@ -442,7 +442,7 @@ test('restore refuses when the bucket has no room or a newer photo holds the id'
   for (const s of records(h, id, 'COUNTER#')) h.dynamo.put({ ...s, bytes: (s.bytes || 0) + s.free, free: 0 });
   const full = await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' });
   assert.equal(full.status, 507);
-  assert.equal(h.files.current(p.imageKey), null, 'still hidden');
+  assert.ok(h.files.current(p.imageKey)); assert.equal(await h.store.getPhoto(id, 'p1'), undefined);
 });
 test('race: an owner delete before the backup exists keeps the original until it does', async () => {
   let now = 1_800_000_000_000;
@@ -452,24 +452,24 @@ test('race: an owner delete before the backup exists keeps the original until it
   assert.equal(counterTotals(h.dynamo, id).bytes, 0, 'quota released all the same');
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'customer-token' })).body.items.length, 0);
   let [rec] = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' });
-  assert.equal(rec.backupState, 'pending'); assert.equal(rec.restorable, false);
-  assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).body.code, 'BACKUP_NOT_READY');
+  assert.equal(rec.backupState, 'pending'); assert.equal(rec.restorable, true);
+
   assert.equal((await h.call('GET', `/b/${id}/backups`, { token: 'admin-token' })).body.unbacked, 1);
   assert.deepEqual((await createBackupHandler({ store: h.store, files: h.files, now: () => now })({ Records: [s3Message(p.imageKey)] })).batchItemFailures, []);
-  assert.ok(h.files.currentBackup(p.backupKey)); assert.equal(h.files.current(p.imageKey), null, 'hidden once the backup exists');
+  assert.ok(h.files.currentBackup(p.backupKey)); assert.ok(h.files.current(p.imageKey));
   [rec] = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' }); assert.equal(rec.backupState, 'done');
   assert.equal((await h.call('GET', `/b/${id}/backups`, { token: 'admin-token' })).body.unbacked, 0);
   assert.ok(counterTotals(h.dynamo, id).backupBytes > 0);
-  assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).body.code, 'BACKUP_NOT_READY', 'waits out the run that hides the original');
-  now += 131 * 1000;
+
+
   assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).status, 200);
   assert.ok(h.files.current(p.imageKey));
 });
-test('race: an owner delete during a running backup keeps the copy and then hides the original', async () => {
+test('race: an owner delete during a running backup keeps the copy and the original', async () => {
   const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   const encode = async buffer => { const out = await compress(buffer); assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204); return out; };
   assert.deepEqual((await backupAll(h, [p.imageKey], encode)).batchItemFailures, []);
-  assert.ok(h.files.currentBackup(p.backupKey)); assert.equal(h.files.current(p.imageKey), null);
+  assert.ok(h.files.currentBackup(p.backupKey)); assert.ok(h.files.current(p.imageKey));
   const [rec] = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' }); assert.equal(rec.backupState, 'done');
   assert.ok(counterTotals(h.dynamo, id).backupBytes > 0);
   assert.equal((await h.call('GET', `/b/${id}/backups`, { token: 'admin-token' })).body.unbacked, 0);
@@ -486,13 +486,14 @@ test('race: an owner delete on a failed backup keeps the original and can be re-
   const re = await h.call('POST', `/b/${id}/backups/redrive`, { token: 'admin-token', body: {} });
   assert.equal(re.body.queued, 1); assert.deepEqual(h.files.touched, [p.imageKey]);
   assert.deepEqual((await backupAll(h, [p.imageKey])).batchItemFailures, []);
-  assert.ok(h.files.currentBackup(p.backupKey)); assert.equal(h.files.current(p.imageKey), null);
+  assert.ok(h.files.currentBackup(p.backupKey)); assert.ok(h.files.current(p.imageKey));
 });
 test('rule 4: bucket deletion and demo expiry do remove retained backups and records', async () => {
   let now = 1_800_000_000_000;
   const h = harness({ clock: () => now }); const { id, a } = await ready(h), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } });
+  now += 72 * 3600000;
   await createAdminSweep({ store: h.store, files: h.files, now: () => now })({});
   assert.equal(h.files.backups.has(p.backupKey), false); assert.equal(h.dynamo.dump().filter(i => i.pk === `BUCKET#${id}`).length, 0);
   const demo = (await h.createBucket({ demo: true, gb: undefined })).body.id, guest = (await h.call('POST', `/b/${demo}/guest`)).body, d = await committed(h, demo, guest);
@@ -571,21 +572,18 @@ test('parallel restores: one wins, the photo stays visible and its image stays c
     await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
     const results = await Promise.all(Array.from({ length: 4 }, () => h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })));
     assert.equal(results.filter(r => r.status === 200).length, 1, JSON.stringify(results.map(r => r.status)));
-    assert.ok(results.every(r => r.status === 200 || r.status === 409), JSON.stringify(results.map(r => r.body)));
+    assert.ok(results.every(r => r.status === 200 || r.status === 409 || r.status === 404), JSON.stringify(results.map(r => r.body)));
     assert.ok(h.files.current(p.imageKey), 'a losing restore must not hide the winner');
     assert.equal(counterTotals(h.dynamo, id).photos, 1);
     assert.equal((await h.call('GET', `/b/${id}/photos/p1/url`, { token: a.token })).status, 200);
   }
 });
-test('a restore refused because the bucket is full leaves the original hidden and logs a failed hide', async () => {
+test('a restore refused because the bucket is full retains the original and the deletion record', async () => {
   const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   const real = h.store.restorePhoto; h.store.restorePhoto = async () => { throw Object.assign(new Error('c'), { conflict: true, reason: 'full' }); };
-  const remove = h.files.remove; h.files.remove = async () => { throw Object.assign(new Error('x'), { name: 'SlowDown' }); };
-  const lines = [], log = console.error; console.error = line => lines.push(line);
-  try { assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).status, 507); }
-  finally { console.error = log; h.files.remove = remove; h.store.restorePhoto = real; }
-  assert.ok(lines.some(l => l.includes('hideRestoredCopy') && l.includes('SlowDown')), lines.join());
+  assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).status, 507);
+  assert.ok(h.files.current(p.imageKey)); assert.ok(await h.store.getDeleted(id, p.deletedId));
 });
 test('PhotoPurge takes only a tombstone id, and refuses without a tombstone or while something owns the upload', async () => {
   const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
@@ -683,6 +681,19 @@ test('D3: S3 SlowDown and bodiless 503s answer 503 BUSY with Retry-After, never 
   }
   const missing = { send: async () => { throw Object.assign(new Error('nf'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } }); } };
   assert.equal(await createFiles({ s3: missing, bucket: 'b', backupS3: missing, backupBucket: 'k' }).head('x'), null, 'a missing key is still just missing');
+});
+test('stale upload cannot delete or replace a photo with matching revision and backup state', async () => {
+  const h = harness(), { id, a } = await ready(h);
+  await committed(h, id, a);
+  const live = await h.store.getPhoto(id, 'p1');
+  const previous = { ...live, uploadId: 'older-upload' };
+  const args = { bucketId: id, shards: 32, stamp: Date.now() };
+  const snapshot = () => structuredClone(['PHOTO#', 'COUNTER#', 'DELETED#', 'TOMB#', 'RETENTION#'].map(prefix => records(h, id, prefix)));
+  const before = snapshot();
+  await assert.rejects(h.store.hidePhoto({ ...args, photo: previous, actor: { uid: 'owner' } }), e => e.conflict);
+  assert.deepEqual(snapshot(), before);
+  await assert.rejects(h.store.commitPhoto({ ...args, previous, photo: { ...live, uploadId: 'next-upload', revision: live.revision + 1, bytes: live.bytes + 1 } }), e => e.conflict);
+  assert.deepEqual(snapshot(), before);
 });
 test('D4: replacing a photo whose backup finishes at that moment keeps backupBytes exact', async () => {
   const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
@@ -1086,13 +1097,14 @@ test('only an admin deletes a bucket; it closes at once and the sweep purges it'
   assert.equal((await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: other.id } })).status, 400);
   const gone = await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } });
   assert.equal(gone.status, 202); assert.equal(gone.body.status, 'deleting');
-  assert.equal((await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } })).status, 202, 'idempotent');
+  assert.equal((await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } })).status, 404, 'already hidden, deadline unchanged');
   assert.equal((await h.call('GET', `/b/${id}/public`)).status, 404);
   assert.equal((await h.call('POST', `/b/${id}/guest`)).status, 404);
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).status, 404);
   assert.deepEqual((await pages(h.call, '/owner/list', { token: 'customer-token' })).map(b => b.id), [other.id]);
   await assert.rejects(h.store.commitPhoto({ bucketId: id, shards: 32, stamp: 1, previous: null, photo: { id: 'p2', uploadId: late.body.uploadId, contributorId: 'c', bytes: 10, createdAt: 1, revision: 1, backupState: 'pending' } }), e => e.reason === 'closed', 'a commit already past the front door is refused');
-  const swept = await createAdminSweep({ store: h.store, files: h.files })({});
+  assert.equal((await createAdminSweep(h)()).purged, 0);
+  const swept = await createAdminSweep({ ...h, now: () => Date.now() + 72 * 3600000 })();
   assert.equal(swept.purged, 1);
   assert.equal(h.dynamo.dump().filter(i => i.pk === `BUCKET#${id}`).length, 0);
   assert.equal([...h.files.photos.keys()].filter(k => k.includes(id)).length, 0); assert.equal([...h.files.backups.keys()].filter(k => k.includes(id)).length, 0);
@@ -1357,4 +1369,147 @@ test('date and place on the guest page: on by default and for older buckets, adm
   assert.equal((await h.call('PATCH', `/b/${id}`, { token: 'customer-token', body: { guestShowsDetails: false } })).status, 403);
   assert.equal((await h.call('PATCH', `/b/${id}`, { token: 'admin-token', body: { guestShowsDetails: false } })).body.guestShowsDetails, false);
   assert.equal((await h.call('GET', `/b/${id}/public`)).body.guestShowsDetails, false);
+});
+
+const hour = 3600000, staff = { token: 'admin-token' };
+test('71 hour undo retains the original, a second deletion expires independently and retries partial purge', async () => {
+  let time = Date.now();
+  const now = () => time, h = harness({ clock: now }), { id, a } = await ready(h);
+  const p = await committed(h, id, a), path = '/b/' + id;
+  const hide = () => h.call('DELETE', path + '/photos/p1', { token: 'customer-token' });
+  const restore = () => h.call('POST', path + '/deleted/restore-all', staff);
+  const sweep = createAdminSweep({ ...h, now });
+  await backupAll(h, [p.imageKey]);
+  await hide();
+  const first = await h.store.getDeleted(id, p.deletedId);
+  assert.equal(first.purgeAt, time + 72 * hour);
+  time += 71 * hour;
+  assert.equal((await restore()).body.restored, 1);
+  assert.deepEqual(h.files.current(p.imageKey).body, p.image);
+  await hide();
+  const d = await h.store.getDeleted(id, p.deletedId);
+  assert.notEqual(first.deletionId, d.deletionId);
+  time += 72 * hour;
+  assert.equal((await h.call('GET', path + '/deleted/count', staff)).body.deleted, 0);
+  assert.deepEqual((await restore()).body, { restored: 0, skipped: 0, nextCursor: null });
+  const purge = h.files.purgeKeys;
+  h.files.purgeKeys = async (target, keys) => {
+    if (target === 'backups') throw Error('interrupted');
+    await purge(target, keys);
+  };
+  assert.equal((await sweep()).failed, 1);
+  await assert.rejects(h.store.restorePhoto({ bucketId: id, shards: 32, deleted: d, stamp: time - 1 }), e => e.conflict);
+  assert.ok(counterTotals(h.dynamo, id).backupBytes);
+  h.files.purgeKeys = purge;
+  await sweep(); await sweep();
+  assert.equal(counterTotals(h.dynamo, id).backupBytes, 0);
+  assert.equal(records(h, id, 'DELETED#').length + records(h, id, 'RETENTION#').length, 0);
+  assert.equal(h.files.photos.size + h.files.backups.size, 0);
+});
+test('trash is minimal and admin only, frozen undo keeps code and holders but revokes credentials', async () => {
+  const h = harness(), { id, a } = await ready(h), path = '/b/' + id;
+  await committed(h, id, a);
+  const lock = { version: 3, hash: 'test', owners: { [CUSTOMER]: 1 }, reset: { rev: 1 } };
+  await h.store.updateMeta(id, { lock, paused: true, frozen: true });
+  await h.call('DELETE', path, { ...staff, query: { confirm: id } });
+  for (const token of [a.token, 'customer-token', staff.token]) {
+    for (const route of ['', '/photos', '/backups', '/deleted/count', '/public']) assert.equal((await h.call('GET', path + route, { token })).status, 404);
+    if (token !== staff.token) {
+      assert.equal((await h.call('GET', '/admin/trash', { token })).status, 403);
+      assert.equal((await h.call('POST', path + '/undo-delete', { token })).status, 404);
+    }
+  }
+  assert.deepEqual(await pages(h.call, '/owner/list', staff), []);
+  const [row] = await pages(h.call, '/admin/trash', staff);
+  assert.deepEqual(Object.keys(row).sort(), ['date','deletedAt','id','name','photoCount','purgeAt']);
+  assert.equal(row.photoCount, 1);
+  assert.equal((await h.call('POST', path + '/undo-delete', staff)).status, 204);
+  const m = await h.store.getMeta(id);
+  assert.ok(m.frozen && m.paused && m.lock.hash === lock.hash && !m.lock.reset && m.lock.version > 3);
+  assert.deepEqual(m.lock.owners, lock.owners);
+  assert.equal((await h.store.readCounters(id)).state, 'closed');
+});
+
+test('legacy deletes get one full window from migration, old deleting buckets and demos purge immediately', async () => {
+  let time = Date.now();
+  const now = () => time, h = harness({ clock: now }), { id, a } = await ready(h);
+  const p = await committed(h, id, a);
+  await backupAll(h, [p.imageKey]);
+  await h.call('DELETE', '/b/' + id + '/photos/p1', { token: 'customer-token' });
+  const [{ deletionId, purgeAt, ...old }] = records(h, id, 'DELETED#');
+  h.dynamo.put(old);
+  await h.store.deleteItems(records(h, id, 'RETENTION#').map(({ pk, sk }) => ({ pk, sk })));
+  await h.files.remove([p.imageKey]);
+  const legacy = await ready(h), demo = await ready(h, { demo: true, gb: 1 });
+  h.dynamo.put({ ...records(h, legacy.id, 'META')[0], status: 'deleting', gsi2pk: 'PURGE', gsi2sk: '0#' + legacy.id });
+  await h.call('DELETE', '/b/' + demo.id, { ...staff, query: { confirm: demo.id } });
+  assert.equal((await h.call('POST', '/b/' + demo.id + '/undo-delete', staff)).status, 404);
+  time += 200 * hour;
+  const sweep = createAdminSweep({ ...h, now });
+  assert.equal((await sweep()).purged, 2);
+  const migrated = await h.store.getDeleted(id, p.deletedId);
+  assert.equal(migrated.purgeAt, time + 72 * hour);
+  time += hour;
+  await sweep();
+  assert.equal((await h.store.getDeleted(id, p.deletedId)).deletionId, migrated.deletionId);
+  assert.equal((await h.call('POST', '/b/' + id + '/deleted/restore-all', staff)).body.restored, 1);
+  assert.deepEqual(h.files.current(p.imageKey).body, h.files.currentBackup(p.backupKey).body);
+});
+
+test('expired demo photo cannot be restored and stale index entries cannot purge a fresh deletion', async () => {
+  let time = Date.now();
+  const now = () => time, h = harness({ clock: now }), { id, a } = await ready(h, { demo: true, gb: 1, expiresInHours: 168 });
+  const p = await committed(h, id, a);
+  const hide = () => h.call('DELETE', '/b/' + id + '/photos/p1', { token: 'customer-token' });
+  const restore = () => h.call('POST', '/b/' + id + '/deleted/' + p.deletedId + '/restore', staff);
+  await hide();
+  const old = await h.store.getDeleted(id, p.deletedId);
+  time += 71 * hour;
+  assert.equal((await restore()).status, 200);
+  await hide();
+  time += hour;
+  await assert.rejects(h.store.claimPhoto(id, old, time), e => e.conflict);
+  assert.deepEqual(h.files.current(p.imageKey).body, p.image);
+  time += 71 * hour;
+  assert.equal((await restore()).status, 404);
+  assert.equal((await createAdminSweep({ ...h, now })()).photos, 1);
+  assert.equal(h.files.photos.size, 0);
+});
+
+test('failed backups disappear from the platform summary during bucket deletion and undo closes at expiry', async () => {
+  let time = Date.now();
+  const now = () => time, h = harness({ clock: now }), { id, a } = await ready(h);
+  const p = await committed(h, id, a);
+  await backupAll(h, [p.imageKey], async () => { throw Error('offline'); });
+  assert.equal((await h.call('GET', '/admin/backups', staff)).body.failed, 1);
+  await h.call('DELETE', '/b/' + id, { ...staff, query: { confirm: id } });
+  assert.deepEqual((await h.call('GET', '/admin/backups', staff)).body, { failed: 0, buckets: [] });
+  await backupAll(h, [p.imageKey]);
+  assert.equal(h.files.backups.size, 0);
+  time += 72 * hour;
+  assert.deepEqual(await pages(h.call, '/admin/trash', staff), []);
+  assert.equal((await h.call('POST', '/b/' + id + '/undo-delete', staff)).status, 404);
+  time += 2 * hour;
+  const sweep = createAdminSweep({ ...h, now }), purge = h.files.purge;
+  h.files.purge = async () => { throw Error('offline'); };
+  assert.equal((await sweep()).overdue, 1);
+  assert.ok((await h.store.getMeta(id)).purging);
+  h.files.purge = purge;
+  assert.equal((await sweep()).purged, 1);
+  assert.equal((await sweep()).purged, 0);
+});
+
+test('a worker encoding during expiry cannot put a late backup or recreate counters', async () => {
+  let time = Date.now();
+  const now = () => time, h = harness({ clock: now }), { id, a } = await ready(h), p = await committed(h, id, a);
+  await h.call('DELETE', '/b/' + id + '/photos/p1', { token: 'customer-token' });
+  const backup = createBackupHandler({ ...h, now, encode: async bytes => {
+    time += 72 * hour;
+    assert.equal((await createAdminSweep({ ...h, now })()).photos, 1);
+    return bytes;
+  } });
+  assert.deepEqual(await backup({ Records: [s3Message(p.imageKey)] }), { batchItemFailures: [] });
+  assert.equal(h.files.backups.size, 0);
+  assert.equal(counterTotals(h.dynamo, id).backupBytes, 0);
+  assert.equal(await h.store.getDeleted(id, p.deletedId), undefined);
 });

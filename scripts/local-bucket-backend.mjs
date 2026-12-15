@@ -3,7 +3,7 @@
 // Nothing here can reach a real API: there is no outbound network call anywhere in this file.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createBackupHandler } from '../backend/src/backup.mjs';
 import { createHandler } from '../backend/src/handler.mjs';
@@ -47,6 +47,39 @@ function diskFiles({ dir, origin, signKey }) {
   // so a reader never sees a half-written blob while another upload of the same bytes is being stored.
   let tmpSeq = 0;
   async function store(body) { const id = createHash('sha256').update(body).digest('hex'), file = path.join(blobs, id); if (existsSync(file)) return id; const tmp = `${file}.${process.pid}.${++tmpSeq}.tmp`; await writeFile(tmp, body); await rename(tmp, file); return id; }
+  // Serialize file creation with garbage collection so a simultaneous upload
+  // cannot reuse a blob between its last reference check and unlink.
+  let writes = Promise.resolve();
+  function serialize(task) {
+    const result = writes.then(task);
+    writes = result.catch(() => {});
+    return result;
+  }
+  function put(name, key, body) {
+    return serialize(async () => {
+      list(name, key).push({ blob: await store(body), size: body.length });
+      await saveIndex();
+    });
+  }
+  const pendingRemoval = new Set();
+  function purgeKeys(name, keys) {
+    return serialize(async () => {
+      const map = index[name === 'backups' ? 'backups' : 'photos'];
+      for (const key of keys) {
+        for (const v of map[key] || []) if (/^[a-f0-9]{64}$/.test(v.blob)) pendingRemoval.add(v.blob);
+        delete map[key];
+      }
+      await saveIndex();
+      for (const objects of Object.values(index)) {
+        for (const versions of Object.values(objects)) for (const v of versions) pendingRemoval.delete(v.blob);
+      }
+      for (const id of pendingRemoval) {
+        try { await unlink(path.join(blobs, id)); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        pendingRemoval.delete(id);
+      }
+    });
+  }
   const sign = (method, key, size, exp) => createHmac('sha256', signKey).update(`${method}\n${key}\n${size}\n${exp}`).digest('base64url');
   const signed = (method, key, size) => { const exp = Date.now() + (method === 'PUT' ? 600 : 300) * 1000; const q = new URLSearchParams({ k: key, m: method, s: String(size), e: String(exp), sig: sign(method, key, size, exp) }); return `${origin}${OBJECT_ROUTE}?${q}`; };
   const files = {
@@ -57,7 +90,7 @@ function diskFiles({ dir, origin, signKey }) {
       if (url.origin !== origin || url.pathname !== OBJECT_ROUTE || q.get('m') !== method || !key || given.length !== want.length || !timingSafeEqual(given, want) || !(exp > Date.now())) return null;
       return { key, size: Number(size) };
     },
-    async putSigned(key, body) { list('photos', key).push({ blob: await store(body), size: body.length }); await files.save(); },
+    putSigned: (key, body) => put('photos', key, body),
     async getCurrent(key) { const v = current('photos', key); return v ? blob(v) : null; },
     presignPut: async (key, size) => ({ url: signed('PUT', key, size), headers: { 'content-type': 'image/jpeg' } }),
     presignGet: async key => signed('GET', key, 0),
@@ -70,17 +103,17 @@ function diskFiles({ dir, origin, signKey }) {
     async copy(from, to) { const v = current('photos', from); if (!v) return false; list('photos', to).push({ ...v }); events.push(to); await files.save(); return true; },
     async touch(key) { const v = current('photos', key); if (v) { list('photos', key).push({ ...v }); events.push(key); await files.save(); } },
     async restoreFromBackup(backupKey, imageKey) { const v = current('backups', backupKey); if (!v) return false; list('photos', imageKey).push({ ...v }); events.push(imageKey); await files.save(); return true; },
-    async putBackup(key, body) { list('backups', key).push({ blob: await store(body), size: body.length }); await files.save(); },
+    putBackup: (key, body) => put('backups', key, body),
     async remove(keys) { keys.filter(Boolean).forEach(k => list('photos', k).push({ marker: true })); await files.save(); },
-    async purgeKeys(name, keys) { for (const k of keys) delete index[name === 'backups' ? 'backups' : 'photos'][k]; await files.save(); },
+    purgeKeys,
     async purge(name, prefix) {
       if (!/^(buckets|incoming)\/[a-z0-9-]+\/$/.test(prefix)) throw new Error('bad prefix');
       const map = index[name === 'backups' ? 'backups' : 'photos'];
-      for (const k of Object.keys(map)) if (k.startsWith(prefix)) delete map[k];
-      await files.save(); return true;
+      await purgeKeys(name, Object.keys(map).filter(k => k.startsWith(prefix)));
+      return true;
     },
   };
-  return files; // unreferenced blobs stay on disk; delete the folder to start fresh
+  return files;
 }
 
 // Local stand-in for SES (dev server only): album code emails are appended to <dir>/outbox.jsonl and never sent anywhere.

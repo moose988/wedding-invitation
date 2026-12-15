@@ -304,6 +304,10 @@ Resources:
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
+            - Effect: Allow
+              Action: [dynamodb:ConditionCheckItem]
+              Resource: !GetAtt Table.Arn
+              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['BUCKET#*'] } }
             # Reset and alert mail only: SES v2 SendEmail on the one domain identity, no configuration set is used. Harmless
             # while the feature is off. No ses:SendRawEmail, no other identity, no wildcard.
             - { Effect: Allow, Action: [ses:SendEmail], Resource: !Sub 'arn:aws:ses:${SesRegion}:${AWS::AccountId}:identity/${MailDomain}' }
@@ -342,8 +346,11 @@ Resources:
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
-            # DeleteObject hides the original of a photo deleted before its backup finished.
-            - { Effect: Allow, Action: [s3:GetObject, s3:DeleteObject], Resource: !Sub 'arn:aws:s3:::pbs-${Stage}-${AWS::AccountId}-${AWS::Region}/*' }
+            - Effect: Allow
+              Action: [dynamodb:ConditionCheckItem]
+              Resource: !GetAtt Table.Arn
+              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['BUCKET#*'] } }
+            - { Effect: Allow, Action: [s3:GetObject], Resource: !Sub 'arn:aws:s3:::pbs-${Stage}-${AWS::AccountId}-${AWS::Region}/*' }
             - { Effect: Allow, Action: [s3:ListBucket], Resource: !Sub 'arn:aws:s3:::pbs-${Stage}-${AWS::AccountId}-${AWS::Region}' }
             # DeleteObjectVersion removes a copy that landed after a guest's delete.
             - { Effect: Allow, Action: [s3:PutObject], Resource: !Sub 'arn:aws:s3:::${BackupBucketName}/*' }
@@ -451,10 +458,23 @@ Resources:
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:DeleteItem, dynamodb:BatchWriteItem]
               Resource: !GetAtt Table.Arn
+              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['BUCKET#*', 'EVENT#*', 'RETENTION'] } }
             - Effect: Allow
               Action: [dynamodb:Query]
               Resource: !Sub '${Table.Arn}/index/GSI2'
-              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['PURGE', 'PHOTOPURGE', 'SONGCLEANUP'] } }
+              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['PURGE', 'OWNERPURGE', 'PHOTOPURGE', 'SONGCLEANUP'] } }
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource: !Sub '${Table.Arn}/index/GSI1'
+              Condition: { 'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['ALL'] } }
+            - Effect: Allow
+              Action: [dynamodb:UpdateItem, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt Table.Arn
+              Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['BUCKET#*'] } }
+            - Effect: Allow
+              Action: [dynamodb:PutItem]
+              Resource: !GetAtt Table.Arn
+              Condition: { 'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['RETENTION'] } }
             - Effect: Allow
               Action: [dynamodb:UpdateItem]
               Resource: !GetAtt Table.Arn

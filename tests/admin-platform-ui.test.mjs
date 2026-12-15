@@ -111,7 +111,7 @@ test("clients page: admin guard, route, no-store, every client write uses intege
   assert.match(js, /MAX_QUOTE_LINES/);
 });
 
-test("photo bucket adapter uses /deleted with deletedId and promises no recovery window", async () => {
+test("photo bucket adapter uses /deleted with deletedId and distinguishes permanent guest deletes", async () => {
   const a = await read("photo-bucket/adapter-api.js");
   assert.match(a, /\/b\/\$\{validId\(bucketId\)\}\/deleted`/);
   assert.match(a, /\/deleted\/\$\{encodeURIComponent\(deletedId\)\}\/restore/);
@@ -119,7 +119,7 @@ test("photo bucket adapter uses /deleted with deletedId and promises no recovery
   for (const f of ["photo-bucket/app.js", "admin-workspace.js", "photo-bucket/adapter-api.js"]) assert.doesNotMatch(await read(f), /30[- ]day|recoverableUntil/i, f);
   const app = await read("photo-bucket/app.js");
   assert.match(app, /permanently deletes your photo[^`]*It cannot be undone/);
-  assert.match(await read("admin-workspace.js"), /quality 80 backup copy/);
+  assert.match(await read("admin-workspace.js"), /restore deleted photos for 72 hours/);
 });
 
 test("customer audit is wired into customer write paths only", async () => {
@@ -143,4 +143,15 @@ test("admins re-read only changed events after the first load", async () => {
   const w = await readFile(new URL("../weddings.js", import.meta.url), "utf8");
   assert.match(w, /state\.adminEventsLoaded && state\.isAdmin[\s\S]{0,120}refreshChangedAdminEvents\(snapshot\.docChanges\(\)\)/);
   assert.match(w, /async function refreshChangedAdminEvents\(changes\)/);
+});
+
+test("bucket trash offers undo and explains the 72 hour window", async () => {
+  const ui = await read("admin-workspace.js"), api = await read("photo-bucket/adapter-api.js");
+  assert.match(ui, /Undo delete/);
+  assert.match(ui, /An admin can undo this within 72 hours/);
+  assert.doesNotMatch(ui, /within about five minutes/);
+  assert.match(api, /\/admin\/trash/);
+  assert.match(api, /\/undo-delete/);
+  assert.match(await read("photo-bucket/app.js"), /Deleted photos can be brought back for 72 hours/);
+  assert.match(await read("backend/template.yaml"), /OWNERPURGE/);
 });

@@ -342,7 +342,7 @@ test('restore-all: an admin brings back every deleted photo while locked, sees o
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'customer-token', body: {} })).body.code, 'ADMIN_ONLY');
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: guest.token, body: {} })).status, 403);
   const count = async () => (await h.call('GET', `/b/${id}/deleted/count`, { token: 'admin-token' })).body;
-  assert.deepEqual(await count(), { deleted: 55, restorable: 53 });
+  assert.deepEqual(await count(), { deleted: 55, restorable: 55 });
   let restored = 0, skipped = 0, cursor, calls = 0;
   do {
     const r = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: cursor ? { cursor } : {} });
@@ -352,12 +352,12 @@ test('restore-all: an admin brings back every deleted photo while locked, sees o
     restored += r.body.restored; skipped += r.body.skipped; cursor = r.body.nextCursor;
     if (cursor) assert.match(cursor, /^c\./);
   } while (cursor);
-  assert.deepEqual([restored, skipped, calls], [53, 2, 2], 'two still wait for their backup (BACKUP_NOT_READY)');
-  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'customer-token', unlock: key, query: { limit: '200' } })).body.items.length, 53);
-  assert.deepEqual(await count(), { deleted: 2, restorable: 0 });
+  assert.deepEqual([restored, skipped, calls], [55, 0, 2], 'originals are available before backup');
+  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'customer-token', unlock: key, query: { limit: '200' } })).body.items.length, 55);
+  assert.deepEqual(await count(), { deleted: 0, restorable: 0 });
   // A repeat brings nothing back twice.
   const again = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} });
-  assert.deepEqual([again.body.restored, again.body.skipped], [0, 50]);
+  assert.deepEqual([again.body.restored, again.body.skipped], [0, 0]);
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: { cursor: 'nonsense' } })).body.code, 'INVALID_CURSOR');
 });
 test('restore-all respects the quota: photos that do not fit are skipped and stay deleted', async () => {
@@ -367,7 +367,7 @@ test('restore-all respects the quota: photos that do not fit are skipped and sta
   for (const s of h.dynamo.dump().filter(i => i.pk === `BUCKET#${id}` && i.sk.startsWith('COUNTER#'))) h.dynamo.put({ ...s, bytes: (s.bytes || 0) + s.free, free: 0 });
   const r = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} });
   assert.deepEqual([r.body.restored, r.body.skipped], [0, 1]);
-  assert.equal(h.files.current(p.imageKey), null, 'still hidden');
+  assert.ok(h.files.current(p.imageKey)); assert.equal(await h.store.getPhoto(id, 'q1'), undefined);
 });
 test('guests are never asked for the code and never see the lock', async () => {
   const h = lockHarness(), { id, guest } = await lockedBucket(h, '2468');
@@ -389,6 +389,7 @@ test('bucket deletion and its sweeps remove the lock and every try counter with 
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} })).body.code, 'BUCKET_FROZEN', 'restore-all waits for the bucket to be unfrozen');
   assert.equal((await unlock(h, id, '2468')).body.code, 'BUCKET_FROZEN');
   assert.equal((await h.call('DELETE', `/b/${id}`, { token: 'admin-token', query: { confirm: id } })).status, 202, 'no code needed to delete a bucket');
+  h.tick(3 * DAY);
   await createAdminSweep({ store: h.store, files: h.files, now: h.now })({});
   assert.equal(h.dynamo.dump().filter(i => i.pk === `BUCKET#${id}`).length, 0, 'META, lock and LOCKTRY items all gone');
   const demo = (await h.createBucket({ demo: true, gb: undefined })).body.id;
@@ -547,7 +548,7 @@ test('a change that lost to another change is LOCK_CHANGED, even with the same n
 test('restore-all stops after about 20 seconds and returns a cursor for the rest', async () => {
   const h = lockHarness(), { id, guest } = await lockedBucket(h, '2468'), key = (await unlock(h, id, '2468')).body.unlockToken;
   for (let i = 0; i < 10; i++) { const s = await photo(h, id, guest, `t${i}`); await backUp(h, s.imageKey); await h.call('DELETE', `/b/${id}/photos/t${i}`, { token: 'customer-token', unlock: key }); }
-  const copy = h.files.restoreFromBackup; h.files.restoreFromBackup = async (...args) => { h.tick(3000); return copy(...args); };
+  const restore = h.store.restorePhoto; h.store.restorePhoto = async args => { h.tick(3000); return restore(args); };
   const first = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} });
   assert.deepEqual([first.body.restored, first.body.skipped], [7, 0]); assert.ok(first.body.nextCursor);
   const rest = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: { cursor: first.body.nextCursor } });
@@ -825,4 +826,21 @@ test('deleted count stops at the time budget without exposing the continuation k
   const result = await h.call('GET', `/b/${id}/deleted/count`, { token: 'admin-token' });
   assert.deepEqual(result.body, { deleted: 10, restorable: 6, partial: true });
   assert.equal(calls, 2);
+});
+
+test('undo invalidates a working unlock token and preserves the code, holder list, tries and paused state', async () => {
+  const h = lockHarness(), { id, token } = await lockedBucket(h), path = '/b/' + id;
+  const staff = { token: 'admin-token' }, owner = { token: 'customer-token', unlock: token };
+  assert.equal((await h.call('GET', path + '/photos', owner)).status, 200);
+  await wrong(h, id, 1);
+  const before = h.tries(id), holders = h.lock(id).owners;
+  await h.call('POST', path + '/pause', { ...staff, body: { paused: true } });
+  assert.equal((await h.call('DELETE', path, { ...staff, query: { confirm: id } })).status, 202);
+  assert.equal((await h.call('POST', path + '/lock/unlock', { ...owner, body: { code: '2468' } })).status, 404);
+  assert.equal((await h.call('POST', path + '/undo-delete', staff)).status, 204);
+  assert.deepEqual(h.tries(id), before);
+  assert.deepEqual(h.lock(id).owners, holders);
+  assert.equal((await h.store.readCounters(id)).state, 'paused');
+  assert.equal((await h.call('GET', path + '/photos', owner)).status, 423);
+  assert.equal((await unlock(h, id, '2468')).status, 200);
 });

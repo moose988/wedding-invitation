@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { BatchGetCommand, BatchWriteCommand, DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 // Single table, every item partitioned by bucket:
 //   BUCKET#<id> / META            settings, owners set. Never written by a photo commit.
 //   BUCKET#<id> / COUNTER#<nn>    byte counter shard: free, bytes, photos, backupBytes, state.
 //   BUCKET#<id> / PHOTO#<pid>     visible photo.
-//   BUCKET#<id> / DELETED#<pid>.<u> audit record of a photo an owner or admin deleted. Kept until the bucket goes.
+//   BUCKET#<id> / DELETED#<pid>.<u> audit record of a photo an owner or admin deleted. Paired with RETENTION# until undo or purge.
 //   BUCKET#<id> / TOMB#<pid>.<u>  short-lived marker of a guest's permanent delete, so the sweep can repeat the purge.
 //   BUCKET#<id> / OWNER#<uid>     owner edge, one per owner, so GSI1 can list a uid's buckets.
 //   BUCKET#<id> / RATE#...        guest-token rate windows, removed by TTL.
@@ -15,11 +16,12 @@ import { BatchGetCommand, BatchWriteCommand, DeleteCommand, GetCommand, PutComma
 //   BUCKET#<id> / LOCKAUDIT#<t>#<r> a support reset of the album code (scripts/album-lock-support-reset.mjs).
 // GSI1 (all attributes): OWNER#<uid> and ALL list buckets; BUCKET#<id>#C#<contributor> lists one guest's photos.
 // GSI2 (sparse): DEMO lists demos by expiry; PURGE lists buckets an admin deleted; PHOTOPURGE lists tombstones by due
-// time; BACKUP#<id> lists photos without a backup yet, deleted ones included.
+// time; OWNERPURGE lists retention records by deadline; BACKUP#<id> lists photos without a backup yet, deleted ones included.
 // GSI3 (sparse, keys only): FAILED lists every failed backup across all buckets.
 //
 // The size cap: limitBytes = sum(free) + sum(bytes), always. Each shard holds an allowance and spends it under the
 // condition free >= delta inside the commit transaction, so the cap cannot be exceeded at all, by any number of writers.
+export const RETENTION_MS = 72 * 3600000;
 export const SHARDS = 32, DEMO_SHARDS = 4, TOMB_GRACE_MS = 5 * 60 * 1000;
 // The API invocation and its S3 requests must have stopped before the sweep claims an attempt.
 export const SONG_CLEANUP_GRACE_MS = 5 * 60 * 1000;
@@ -46,11 +48,11 @@ export const lockHolders = lock => lock?.owners ?? (lock?.setBy ? { [lock.setBy]
 function holderCondition(lock, uid) {
   const legacy = !lock.owners;
   return {
-    ConditionExpression: legacy
+    ConditionExpression: '#status <> :deleting AND ' + (legacy
       ? '#lock.#version = :v AND attribute_not_exists(#lock.#lockOwners) AND #lock.#setBy = :u'
-      : '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)',
-    ExpressionAttributeNames: { '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', ...(legacy ? { '#setBy': 'setBy' } : { '#u': uid }) },
-    ExpressionAttributeValues: { ':v': lock.version, ...(legacy ? { ':u': uid } : {}) },
+      : '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)'),
+    ExpressionAttributeNames: { '#status': 'status', '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', ...(legacy ? { '#setBy': 'setBy' } : { '#u': uid }) },
+    ExpressionAttributeValues: { ':deleting': 'deleting', ':v': lock.version, ...(legacy ? { ':u': uid } : {}) },
   };
 }
 const HIDDEN = new Set(['pk', 'sk', 'gsi1pk', 'gsi1sk', 'gsi2pk', 'gsi2sk', 'gsi3pk', 'gsi3sk', 'gsi4pk', 'gsi4sk', 'ttl']);
@@ -171,7 +173,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
   // A tombstone outlives any backup already running (function timeout 120 s), so the sweep's second purge catches a late copy.
   const tombItem = (id, photo, stamp) => { const tombId = `${photo.id}.${photo.uploadId}`; return { pk: pk(id), sk: `TOMB#${tombId}`, gsi2pk: 'PHOTOPURGE', gsi2sk: `${stamp13(stamp + TOMB_GRACE_MS)}#${id}#${tombId}` }; };
   const deletedKey = (id, deletedId) => ({ pk: pk(id), sk: `DELETED#${deletedId}` });
-  const removeLive = photo => ({ TableName: table, Key: photoKey(photo.bucketId, photo.id), ConditionExpression: '#revision = :r AND #backupState = :s', ExpressionAttributeNames: { '#revision': 'revision', '#backupState': 'backupState' }, ExpressionAttributeValues: { ':r': photo.revision, ':s': photo.backupState } });
+  const removeLive = photo => ({ TableName: table, Key: photoKey(photo.bucketId, photo.id), ConditionExpression: '#revision = :r AND #backupState = :s AND #uploadId = :u', ExpressionAttributeNames: { '#revision': 'revision', '#backupState': 'backupState', '#uploadId': 'uploadId' }, ExpressionAttributeValues: { ':r': photo.revision, ':s': photo.backupState, ':u': photo.uploadId } });
   async function query({ keyExpr, values, index, limit, cursor, fixed, allowed, check, forward = true, consistent = false, project }) {
     const start = decodeCursor(cursor, fixed, allowed, check);
     try {
@@ -184,9 +186,22 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     const ConditionExpression = ['attribute_exists(#pk)', extraCond].filter(Boolean).join(' AND ');
     return { TableName: table, Key, UpdateExpression, ConditionExpression, ExpressionAttributeNames: names(UpdateExpression, ConditionExpression), ExpressionAttributeValues: { ...Object.fromEntries(list.map(n => [`:${n}`, fields[n]])), ...(extraCond?.includes(':deleting') ? { ':deleting': 'deleting' } : {}) }, ReturnValues: 'ALL_NEW' };
   };
-  // Flip every shard one by one, not in one transaction: a 32-item transaction would lose to live commits again and
-  // again at peak. The caller's response is only sent after all flips finished, so "paused" is true once it returns.
-  const setShardStates = (id, count, state) => Promise.all(Array.from({ length: count }, (_, n) => send(new UpdateCommand({ TableName: table, Key: shardKey(id, n), UpdateExpression: 'SET #state = :s', ConditionExpression: 'attribute_exists(#pk)', ExpressionAttributeNames: names('#state #pk'), ExpressionAttributeValues: { ':s': state } })).catch(error => { if (!error.conflict) throw error; })));
+  const transaction = TransactItems => send(new TransactWriteCommand({ TransactItems }));
+  const condition = (Key, ConditionExpression, ExpressionAttributeValues, UpdateExpression) => ({
+    TableName: table, Key, ConditionExpression, ExpressionAttributeValues,
+    ExpressionAttributeNames: names(ConditionExpression, UpdateExpression), ...(UpdateExpression ? { UpdateExpression } : {}),
+  });
+  const active = id => ({ ConditionCheck: condition(metaKey(id), '#status = :a', { ':a': 'active' }) });
+  // A late pause/unfreeze must never reopen a shard after delete.
+  const changeState = (id, meta, update, state) => transaction([
+    { Update: update },
+    ...Array.from({ length: meta.shards }, (_, n) => ({ Update: condition(shardKey(id, n), 'attribute_exists(#pk)', { ':s': state }, 'SET #state = :s') })),
+  ]);
+  const retentionKey = (id, deletedId) => ({ pk: pk(id), sk: 'RETENTION#' + deletedId });
+  const schedule = (id, deletedId, { deletionId, purgeAt }) => ({ Put: { TableName: table, Item: {
+    ...retentionKey(id, deletedId), deletionId, purgeAt, gsi2pk: 'OWNERPURGE', gsi2sk: stamp13(purgeAt) + '#' + id + '#' + deletedId,
+  } } });
+  const unschedule = (id, d) => ({ Delete: condition(retentionKey(id, d.deletedId), '#deletionId = :g', { ':g': d.deletionId }) });
 
   const getItem = Key => send(new GetCommand({ TableName: table, Key, ConsistentRead: true })).then(r => r.Item);
   // The caller's own counters, and the bucket's ceiling unless the caller set the code (they are never limited by it).
@@ -205,27 +220,36 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     throw busy(new Error('owner change retries exhausted'));
   }
 
-  return {
-    readCounters,
-    async getMeta(id, { consistent = false } = {}) { const { Item } = await send(new GetCommand({ TableName: table, Key: metaKey(id), ConsistentRead: consistent })); return strip(Item); },
-    async getMetas(ids) {
-      if (!ids.length) return [];
-      const found = new Map(); let Keys = ids.map(metaKey);
+  // GSI results are only candidate keys. Re-read the base rows in order so
+  // a deleted upload or a previous contributor's name never leaks via GSI lag.
+  async function strongItems(keys) {
+    const found = new Map(), keyOf = item => item.pk + '/' + item.sk;
+    for (let offset = 0; offset < keys.length; offset += 100) {
+      let Keys = keys.slice(offset, offset + 100);
       for (let attempt = 0; Keys?.length; attempt++) {
         const { Responses, UnprocessedKeys } = await send(new BatchGetCommand({ RequestItems: { [table]: { Keys, ConsistentRead: true } } }));
-        for (const item of Responses?.[table] || []) found.set(item.bucketId, strip(item));
+        for (const item of Responses?.[table] || []) found.set(keyOf(item), strip(item));
         Keys = UnprocessedKeys?.[table]?.Keys;
         if (Keys?.length) { if (attempt >= attempts) throw busy(new Error('batch get')); await backoff(attempt); }
       }
-      return ids.map(id => found.get(id)).filter(Boolean);
-    },
+    }
+    return keys.map(key => found.get(keyOf(key))).filter(Boolean);
+  }
+
+  return {
+    readCounters,
+    async getMeta(id, { consistent = false } = {}) { const { Item } = await send(new GetCommand({ TableName: table, Key: metaKey(id), ConsistentRead: consistent })); return strip(Item); },
+    getMetas: ids => strongItems(ids.map(metaKey)),
     createBucket: meta => send(new TransactWriteCommand({ TransactItems: bucketItems(meta).map((Item, i) => ({ Put: { TableName: table, Item, ...(i === 0 ? { ConditionExpression: 'attribute_not_exists(#pk)', ExpressionAttributeNames: { '#pk': 'pk' } } : {}) } })) })),
     async updateMeta(id, fields) { const { Attributes } = await send(new UpdateCommand(setFields(metaKey(id), fields, '#status <> :deleting'))); return strip(Attributes); },
-    // Pause and freeze: META for readers, then every shard so the commit transaction sees it without touching META.
     async setState(id, fields) {
-      const { Attributes } = await send(new UpdateCommand(setFields(metaKey(id), fields, '#status <> :deleting')));
-      await setShardStates(id, Attributes.shards, stateOf(Attributes));
-      return strip(Attributes);
+      const meta = await this.getMeta(id, { consistent: true });
+      if (!meta) throw conflict();
+      const update = setFields(metaKey(id), fields, '#status <> :deleting AND #frozen = :oldFrozen AND #paused = :oldPaused');
+      delete update.ReturnValues;
+      Object.assign(update.ExpressionAttributeValues, { ':oldFrozen': meta.frozen, ':oldPaused': meta.paused });
+      await changeState(id, meta, update, stateOf({ ...meta, ...fields }));
+      return { ...meta, ...fields };
     },
     // Keeps limit = sum(free) + sum(bytes): the difference goes in or out of shard allowances in the same transaction.
     async setLimit(id, meta, limitBytes, limitGb, stamp) {
@@ -288,18 +312,21 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     },
     async getPhoto(id, pid) { const { Item } = await send(new GetCommand({ TableName: table, Key: photoKey(id, pid), ConsistentRead: true })); return strip(Item); },
     // Upload time order, newest first unless oldest is asked for: by contributor through GSI1, the whole bucket through
-    // GSI4. Nothing is read and then filtered in memory. GSIs are eventually consistent, so a new photo can take a moment.
+    // GSI4. A new photo can take a moment to appear.
     async listPhotos(id, { contributorId, limit, cursor, order = 'newest' }) {
       const forward = order === 'oldest';
       const page = contributorId
         ? await query({ index: 'GSI1', keyExpr: '#gsi1pk = :p', values: { ':p': `${pk(id)}#C#${contributorId}` }, limit, cursor, forward, fixed: { gsi1pk: `${pk(id)}#C#${contributorId}`, pk: pk(id) }, allowed: ['gsi1sk', 'sk'], check: k => k.sk.startsWith('PHOTO#') })
         : await query({ index: 'GSI4', keyExpr: '#gsi4pk = :p', values: { ':p': `${pk(id)}#P` }, limit, cursor, forward, fixed: { gsi4pk: `${pk(id)}#P`, pk: pk(id) }, allowed: ['gsi4sk', 'sk'], check: k => k.sk.startsWith('PHOTO#') });
-      return { items: page.items.map(strip), nextCursor: page.nextCursor };
+      const live = await strongItems(page.items.map(({ sk }) => ({ pk: pk(id), sk })));
+      return { items: live.filter(p => !contributorId || p.contributorId === contributorId), nextCursor: page.nextCursor };
     },
     async commitPhoto({ bucketId: id, shards, photo, previous, stamp }) {
       // Checking backupState too keeps backupBytes exact: if the old photo's backup finished meanwhile, its size is re-read.
-      const put = { TableName: table, Item: photoItem(id, photo), ConditionExpression: previous ? '#revision = :prev AND #backupState = :bs' : 'attribute_not_exists(#sk)', ExpressionAttributeNames: previous ? { '#revision': 'revision', '#backupState': 'backupState' } : { '#sk': 'sk' }, ...(previous ? { ExpressionAttributeValues: { ':prev': previous.revision, ':bs': previous.backupState } } : {}) };
-      const items = [{ Put: put }];
+      const put = { TableName: table, Item: photoItem(id, photo), ConditionExpression: previous ? '#revision = :prev AND #backupState = :bs AND #uploadId = :pu' : 'attribute_not_exists(#sk)', ExpressionAttributeNames: previous ? { '#revision': 'revision', '#backupState': 'backupState', '#uploadId': 'uploadId' } : { '#sk': 'sk' }, ...(previous ? { ExpressionAttributeValues: { ':prev': previous.revision, ':bs': previous.backupState, ':pu': previous.uploadId } } : {}) };
+      const items = [{ Put: put }, { ConditionCheck: {
+        TableName: table, Key: deletedKey(id, photo.id + '.' + photo.uploadId), ConditionExpression: 'attribute_not_exists(#pk)', ExpressionAttributeNames: names('#pk'),
+      } }];
       if (previous) {
         items.push({ Put: { TableName: table, Item: tombItem(id, previous, stamp) } });
         if (previous.restoredFromBackup) items.push({ Delete: { TableName: table, Key: deletedKey(id, `${previous.id}.${previous.uploadId}`) } });
@@ -309,7 +336,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     },
     // Rule for guests: the record goes and the quota is released in one transaction, with a tombstone so the file purge
     // that follows can be repeated. No other trace stays, not even an audit record from an earlier owner delete.
-    purgePhoto: ({ bucketId: id, shards, photo, stamp }) => withShard(id, shards, { delta: 0 - photo.bytes, photos: -1, backup: 0 - (photo.backupSize || 0) }, [
+    purgePhoto: ({ bucketId: id, shards, photo, stamp }) => withShard(id, shards, { delta: 0 - photo.bytes, photos: -1, allow: 'live', backup: 0 - (photo.backupSize || 0) }, [
       { Delete: removeLive(photo) },
       { Put: { TableName: table, Item: tombItem(id, photo, stamp) } },
       ...(photo.restoredFromBackup ? [{ Delete: { TableName: table, Key: deletedKey(id, `${photo.id}.${photo.uploadId}`) } }] : []),
@@ -318,43 +345,78 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     // A record still unbacked stays in the BACKUP# index, so its backup can finish and be re-driven.
     hidePhoto({ bucketId: id, shards, photo, actor, stamp, earlier }) {
       const deletedId = `${photo.id}.${photo.uploadId}`, { updatedAt, ...rest } = photo;
-      const Item = { ...deletedKey(id, deletedId), ...rest, deletedId, actorUid: actor.uid, actorRole: actor.isAdmin ? 'admin' : 'owner', deletedAt: stamp, ...(earlier?.length ? { earlier } : {}), ...unbackedKeys(id, photo) };
-      return withShard(id, shards, { delta: 0 - photo.bytes, photos: -1 }, [{ Delete: removeLive(photo) }, { Put: { TableName: table, Item } }]);
+      const Item = { ...deletedKey(id, deletedId), ...rest, deletedId, deletionId: randomUUID(), purgeAt: stamp + RETENTION_MS, actorUid: actor.uid, actorRole: actor.isAdmin ? 'admin' : 'owner', deletedAt: stamp, ...(earlier?.length ? { earlier } : {}), ...unbackedKeys(id, photo) };
+      return withShard(id, shards, { delta: 0 - photo.bytes, photos: -1, allow: 'live' }, [schedule(id, deletedId, Item), { Delete: removeLive(photo) }, { Put: { TableName: table, Item } }]);
     },
-    async deletedCounts(id, cursor) {
-      const filter = 'attribute_not_exists(#restoredAt)';
+    async deletedCounts(id, cursor, now = Date.now()) {
+      const filter = 'attribute_not_exists(#restoredAt) AND attribute_not_exists(#purging) AND (attribute_not_exists(#purgeAt) OR #purgeAt > :now)';
       const page = await send(new QueryCommand({
           TableName: table, KeyConditionExpression: '#pk = :p AND begins_with(#sk, :s)',
           FilterExpression: filter, ProjectionExpression: '#backupState', ExpressionAttributeNames: names('#pk #sk #backupState', filter),
-          ExpressionAttributeValues: { ':p': pk(id), ':s': 'DELETED#' },
+          ExpressionAttributeValues: { ':p': pk(id), ':s': 'DELETED#', ':now': now },
           ConsistentRead: true, ExclusiveStartKey: cursor, Limit: 500,
         }));
       const items = page.Items || [];
-      return { deleted: items.length, restorable: items.filter(item => item.backupState === 'done').length, nextCursor: page.LastEvaluatedKey };
+      return { deleted: items.length, restorable: items.length, nextCursor: page.LastEvaluatedKey };
     },
     async listDeleted(id, { limit, cursor }) {
       const page = await query({ keyExpr: '#pk = :p AND begins_with(#sk, :s)', values: { ':p': pk(id), ':s': 'DELETED#' }, limit, cursor, fixed: { pk: pk(id) }, allowed: ['sk'], check: k => k.sk.startsWith('DELETED#'), consistent: true });
       return { items: page.items.map(strip), nextCursor: page.nextCursor };
     },
     async getDeleted(id, deletedId) { const { Item } = await send(new GetCommand({ TableName: table, Key: deletedKey(id, deletedId), ConsistentRead: true })); return strip(Item); },
-    // The photo comes back as its quality-80 backup. The record stays as the audit trail, marked restored.
-    restorePhoto({ bucketId: id, shards, deleted, actor, stamp }) {
-      const { deletedId, deletedAt, actorUid, actorRole, earlier, restoredAt, restoredBy, lateBackupAt, ...photo } = deleted;
-      const bytes = photo.backupSize + (photo.thumbSize || 0), u = 'SET #restoredAt = :t, #restoredBy = :by', c = 'attribute_exists(#sk) AND attribute_not_exists(#restoredAt)';
-      return withShard(id, shards, { delta: bytes, photos: 1, allow: 'live' }, [
-        { Update: { TableName: table, Key: deletedKey(id, deletedId), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':t': stamp, ':by': actor.uid } } },
-        { Put: { TableName: table, Item: photoItem(id, { ...photo, size: photo.backupSize, bytes, restoredFromBackup: true, revision: photo.revision + 1, updatedAt: stamp }), ConditionExpression: 'attribute_not_exists(#sk)', ExpressionAttributeNames: { '#sk': 'sk' } } },
+    migrationProgress: () => getItem({ pk: 'RETENTION', sk: 'MIGRATION' }),
+    saveMigration: progress => send(new PutCommand({ TableName: table, Item: { pk: 'RETENTION', sk: 'MIGRATION', ...progress } })),
+    async migrateDeleted(id, d, now) {
+      const fields = { deletionId: randomUUID(), purgeAt: now + RETENTION_MS, legacy: true };
+      const update = setFields(deletedKey(id, d.deletedId), fields, 'attribute_not_exists(#purgeAt) AND attribute_not_exists(#restoredAt) AND #deletedAt = :old');
+      delete update.ReturnValues;
+      update.ExpressionAttributeValues[':old'] = d.deletedAt;
+      await transaction([{ Update: update }, schedule(id, d.deletedId, fields)]);
+      return { ...d, ...fields };
+    },
+    restorePhoto({ bucketId: id, shards, deleted, stamp }) {
+      const { deletedId, deletedAt, deletionId, purgeAt, legacy, actorUid, actorRole, earlier, restoredAt, restoredBy, lateBackupAt, ...photo } = deleted;
+      return withShard(id, shards, { delta: photo.bytes, photos: 1, allow: 'live' }, [
+        unschedule(id, deleted),
+        { Delete: condition(deletedKey(id, deletedId),
+          '#deletionId = :g AND #purgeAt > :t AND attribute_not_exists(#purging) AND attribute_not_exists(#restoredAt) AND #backupState = :b',
+          { ':g': deletionId, ':t': stamp, ':b': photo.backupState }) },
+        { Put: { TableName: table, Item: photoItem(id, { ...photo, revision: photo.revision + 1, updatedAt: stamp }), ConditionExpression: 'attribute_not_exists(#sk)', ExpressionAttributeNames: names('#sk') } },
+      ]);
+    },
+    async listDueOwnerPhotos({ now, cursor }) {
+      const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p AND #gsi2sk <= :t',
+        values: { ':p': 'OWNERPURGE', ':t': stamp13(now) + '~' }, limit: 100, cursor,
+        fixed: { gsi2pk: 'OWNERPURGE' }, allowed: ['gsi2sk', 'pk', 'sk'] });
+      return { items: page.items.filter(i => i.sk.startsWith('RETENTION#')).map(i => ({
+        id: i.pk.slice(7), deletedId: i.sk.slice(10), due: Number(i.gsi2sk.split('#')[0]),
+      })), nextCursor: page.nextCursor };
+    },
+    async claimPhoto(id, d, now) {
+      if (!d.purging) await transaction([
+        { ConditionCheck: condition(retentionKey(id, d.deletedId), '#deletionId = :g AND #purgeAt <= :t', { ':g': d.deletionId, ':t': now }) },
+        { Update: condition(deletedKey(id, d.deletedId),
+          '#deletionId = :g AND #purgeAt <= :t AND attribute_not_exists(#restoredAt) AND attribute_not_exists(#purging)',
+          { ':g': d.deletionId, ':t': now }, 'SET #purging = :t') },
+      ]);
+      // A backup could have landed between the due read and the claim.
+      return this.getDeleted(id, d.deletedId);
+    },
+    finishPhoto(id, d) {
+      return transaction([unschedule(id, d),
+        { Delete: condition(deletedKey(id, d.deletedId), '#deletionId = :g AND attribute_exists(#purging)', { ':g': d.deletionId }) },
+        { Update: shardUpdate(id, 0, { backup: -(d.backupSize || 0) }) },
       ]);
     },
     // The transaction only records a backup if the photo still points at the file that was backed up.
     // deletedId set means the owner deleted the photo before its backup finished: the record is that audit record.
     recordBackup({ bucketId: id, shards, photoId, deletedId, imageKey, backupKey, backupSize, stamp }) {
-      const u = `SET #backupKey = :k, #backupSize = :s, #backupState = :done, #backupAt = :t${deletedId ? ', #lateBackupAt = :t' : ''} REMOVE #gsi2pk, #gsi2sk, #gsi3pk, #gsi3sk, #backupError`, c = '#imageKey = :i AND #backupState <> :done';
-      return withShard(id, shards, { backup: backupSize }, [{ Update: { TableName: table, Key: deletedId ? deletedKey(id, deletedId) : photoKey(id, photoId), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':k': backupKey, ':s': backupSize, ':done': 'done', ':t': stamp, ':i': imageKey } } }]);
+      const u = `SET #backupKey = :k, #backupSize = :s, #backupState = :done, #backupAt = :t${deletedId ? ', #lateBackupAt = :t' : ''} REMOVE #gsi2pk, #gsi2sk, #gsi3pk, #gsi3sk, #backupError`, c = '#imageKey = :i AND #backupState <> :done AND attribute_not_exists(#purging)';
+      return withShard(id, shards, { backup: backupSize }, [active(id), { Update: { TableName: table, Key: deletedId ? deletedKey(id, deletedId) : photoKey(id, photoId), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':k': backupKey, ':s': backupSize, ':done': 'done', ':t': stamp, ':i': imageKey } } }]);
     },
     async markBackupFailed({ bucketId: id, photo, deletedId, reason }) {
-      const u = 'SET #backupState = :f, #backupError = :e, #gsi2sk = :g, #gsi3pk = :gp, #gsi3sk = :gs ADD #backupAttempts :one', c = '#imageKey = :i AND #backupState <> :done';
-      await send(new UpdateCommand({ TableName: table, Key: deletedId ? deletedKey(id, deletedId) : photoKey(id, photo.id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':f': 'failed', ':e': String(reason).slice(0, 200), ':g': `failed#${stamp13(photo.createdAt)}#${photo.id}`, ':gp': 'FAILED', ':gs': failedKeys(id, photo).gsi3sk, ':one': 1, ':i': photo.imageKey, ':done': 'done' } })).catch(error => { if (!error.conflict) throw error; });
+      const u = 'SET #backupState = :f, #backupError = :e, #gsi2sk = :g, #gsi3pk = :gp, #gsi3sk = :gs ADD #backupAttempts :one', c = '#imageKey = :i AND #backupState <> :done AND attribute_not_exists(#purging)';
+      await transaction([active(id), { Update: { TableName: table, Key: deletedId ? deletedKey(id, deletedId) : photoKey(id, photo.id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':f': 'failed', ':e': String(reason).slice(0, 200), ':g': `failed#${stamp13(photo.createdAt)}#${photo.id}`, ':gp': 'FAILED', ':gs': failedKeys(id, photo).gsi3sk, ':one': 1, ':i': photo.imageKey, ':done': 'done' } } }]).catch(error => { if (!error.conflict) throw error; });
     },
     async backupCounts(id) {
       const count = async state => {
@@ -368,7 +430,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const [pending, failed] = await Promise.all([count('pending'), count('failed')]);
       return { pending, failed, unbacked: pending + failed };
     },
-    // Platform-wide, for the admin overview. Failed backups are few, so reading them all is cheap. No expired row is possible: purges delete them.
+    // Only live buckets contribute to the admin overview.
     async failedBackupCounts() {
       const byBucket = new Map(); let ExclusiveStartKey;
       do {
@@ -376,12 +438,20 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
         for (const item of page.Items) { const id = item.pk.slice(7); byBucket.set(id, (byBucket.get(id) || 0) + 1); }
         ExclusiveStartKey = page.LastEvaluatedKey;
       } while (ExclusiveStartKey);
+      const ids = [...byBucket.keys()];
+      for (let i = 0; i < ids.length; i += 100) {
+        const batch = ids.slice(i, i + 100);
+        const live = new Set((await this.getMetas(batch)).filter(m => m.status === 'active').map(m => m.bucketId));
+        for (const id of batch) if (!live.has(id)) byBucket.delete(id);
+      }
       return { failed: [...byBucket.values()].reduce((a, b) => a + b, 0), buckets: [...byBucket].map(([bucketId, failed]) => ({ bucketId, failed })) };
     },
-    async listUnbacked(id, { limit, cursor }) {
+    async listUnbacked(id, { limit, cursor, now = Date.now() }) {
       const fixed = { gsi2pk: `BACKUP#${id}`, pk: pk(id) };
       const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p', values: { ':p': fixed.gsi2pk }, limit, cursor, fixed, allowed: ['gsi2sk', 'sk'], check: k => /^(PHOTO|DELETED)#/.test(k.sk) });
-      return { items: page.items.map(i => ({ imageKey: i.imageKey })), nextCursor: page.nextCursor };
+      const rows = await strongItems(page.items.map(({ sk }) => ({ pk: pk(id), sk })));
+      const safe = rows.filter(i => i.backupState !== 'done' && !i.purging && (i.purgeAt === undefined || i.purgeAt > now + TOMB_GRACE_MS));
+      return { items: safe.map(i => ({ imageKey: i.imageKey })), nextCursor: page.nextCursor };
     },
     // Album lock: the `lock` map on META holds the hash, version, the owners who may use the code and the events for a
     // notice. Only its own fields are written, by path, so settings and a reset request written in between are never lost.
@@ -403,7 +473,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     async spendLockTry(id, uid, { now, maxTries, lockoutFor, daily, shared, dayMs, freshMs }) {
       for (let attempt = 0; attempt < attempts * 3; attempt++) {
         const meta = await getItem(metaKey(id)), lock = meta?.lock;
-        if (!lock) throw conflict(null, [], 'unlocked');
+        if (!lock || meta.status === 'deleting') throw conflict(null, [], 'unlocked');
         if (lockHolders(lock)[uid] === undefined) throw conflict(null, [], 'notEligible');
         const capped = uid !== lock.setBy, { tries, budget, ceiling } = await getLockState(id, uid, { ceiling: capped });
         const refuse = (until, since) => { throw now - since < freshMs ? busy(new Error('tries in flight')) : Object.assign(conflict(null, [], 'lockedOut'), { lockedUntil: until }); };
@@ -494,8 +564,8 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     // version) is put back. Only while ours is still the stored link, so a newer mailed link is never touched. The sends
     // stay counted.
     async dropLockResetToken(id, tokenHash, previous) {
-      const u = previous ? 'SET #lock.#reset.#tokenHash = :old, #lock.#reset.#expiresAt = :oe' : 'REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt', c = '#lock.#reset.#tokenHash = :th';
-      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':th': tokenHash, ...(previous ? { ':old': previous.tokenHash, ':oe': previous.expiresAt } : {}) } })); }
+      const u = previous ? 'SET #lock.#reset.#tokenHash = :old, #lock.#reset.#expiresAt = :oe' : 'REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt', c = '#lock.#reset.#tokenHash = :th AND #status = :active';
+      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':active': 'active', ':th': tokenHash, ...(previous ? { ':old': previous.tokenHash, ':oe': previous.expiresAt } : {}) } })); }
       catch (error) { if (!error.conflict) throw error; } // already replaced or used: nothing of ours is left
     },
     // One write: the new hash and version, lock.owners rebuilt from the bucket's current owners, the setter fields, the link
@@ -516,14 +586,14 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     },
     // Marks the notice seen by one account, only if it is still the notice the account saw. Answers false otherwise.
     async ackResetNotice(id, uid, at, stamp) {
-      const u = 'SET #resetNotice.#seen.#u = :t', c = '#resetNotice.#at = :at';
-      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#u': uid }, ExpressionAttributeValues: { ':t': stamp, ':at': at } })); return true; }
+      const u = 'SET #resetNotice.#seen.#u = :t', c = '#resetNotice.#at = :at AND #status = :active';
+      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#u': uid }, ExpressionAttributeValues: { ':active': 'active', ':t': stamp, ':at': at } })); return true; }
       catch (error) { if (error.conflict) return false; throw error; }
     },
     // One alert email of a kind per bucket per window: whoever claims the slot sends. Answers false when throttled.
     async claimLockAlert(id, kind, now, windowMs) {
       const c = 'attribute_not_exists(#sk) OR #at <= :cut';
-      try { await send(new PutCommand({ TableName: table, Item: { ...alertKey(id, kind), at: now }, ConditionExpression: c, ExpressionAttributeNames: names(c), ExpressionAttributeValues: { ':cut': now - windowMs } })); return true; }
+      try { await transaction([active(id), { Put: { TableName: table, Item: { ...alertKey(id, kind), at: now }, ConditionExpression: c, ExpressionAttributeNames: names(c), ExpressionAttributeValues: { ':cut': now - windowMs } } }]); return true; }
       catch (error) { if (error.conflict) return false; throw error; }
     },
     // Break glass, from the support script only: the code goes, the owners get a notice, an audit record is written, in
@@ -548,11 +618,13 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     // Fixed-window counter. Over the limit raises a conflict; the handler turns that into 429.
     rateHit({ bucketId: id, key, max, windowMs, now }) {
       const windowStart = Math.floor(now / windowMs) * windowMs, c = 'attribute_not_exists(#n) OR #n < :max', u = 'ADD #n :one SET #ttl = :ttl';
-      return send(new UpdateCommand({ TableName: table, Key: { pk: pk(id), sk: `RATE#${key}#${windowStart}` }, UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':one': 1, ':max': max, ':ttl': Math.floor((windowStart + windowMs) / 1000) + 3600 } }));
+      return transaction([active(id), { Update: { TableName: table, Key: { pk: pk(id), sk: `RATE#${key}#${windowStart}` }, UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':one': 1, ':max': max, ':ttl': Math.floor((windowStart + windowMs) / 1000) + 3600 } } }]);
     },
     // Guest display names, one item per contributor in the bucket's partition, so a bucket purge removes them too.
     async getContributorName(id, contributorId) { const { Item } = await send(new GetCommand({ TableName: table, Key: { pk: pk(id), sk: `CONTRIB#${contributorId}` }, ConsistentRead: true })); return Item?.name; },
-    setContributorName: (id, contributorId, name, stamp) => send(new PutCommand({ TableName: table, Item: { pk: pk(id), sk: `CONTRIB#${contributorId}`, name, updatedAt: stamp } })),
+    setContributorName: (id, contributorId, name, stamp) => transaction([active(id),
+      { Put: { TableName: table, Item: { pk: pk(id), sk: `CONTRIB#${contributorId}`, name, updatedAt: stamp } } },
+    ]),
     // Event songs: one record per Firestore event id, outside any bucket.
     async getSong(eventId) { const { Item } = await send(new GetCommand({ TableName: table, Key: { pk: `EVENT#${eventId}`, sk: 'SONG' }, ConsistentRead: true })); return strip(Item); },
     putSong(song, baseRevision) {
@@ -612,23 +684,43 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       }
     },
     async markDeleting(id, meta, { stamp, by, queue }) {
-      const fields = { status: 'deleting', deleteRequestedAt: meta.deleteRequestedAt || stamp, updatedAt: stamp, ...(by ? { deleteRequestedBy: by } : {}), ...(queue ? { gsi2pk: 'PURGE', gsi2sk: `${stamp13(stamp)}#${id}` } : {}) };
-      const { Attributes } = await send(new UpdateCommand(setFields(metaKey(id), fields)));
-      await setShardStates(id, Attributes.shards, 'closed');
-      return strip(Attributes);
+      if (meta.status === 'deleting') return meta;
+      const purgeAt = meta.demo ? stamp : stamp + RETENTION_MS;
+      const fields = { status: 'deleting', deleteRequestedAt: stamp, updatedAt: stamp, ...(by ? { deleteRequestedBy: by } : {}),
+        ...(!meta.demo ? { purgeAt, deletionId: randomUUID() } : {}),
+        ...(queue ? { gsi2pk: 'PURGE', gsi2sk: stamp13(purgeAt) + '#' + id } : {}) };
+      const update = setFields(metaKey(id), fields, '#status = :active');
+      delete update.ReturnValues;
+      update.ExpressionAttributeValues[':active'] = 'active';
+      await changeState(id, meta, update, 'closed');
+      return { ...meta, ...fields };
+    },
+    undoDelete(id, meta, stamp) {
+      const update = 'SET #status = :active, #updatedAt = :t' + (meta.lock ? ', #lock.#version = :next' : '') +
+        ' REMOVE #purgeAt, #deletionId, #deleteRequestedAt, #deleteRequestedBy, #gsi2pk, #gsi2sk' + (meta.lock ? ', #lock.#reset' : '');
+      return changeState(id, meta, condition(metaKey(id),
+        '#status = :d AND #deletionId = :g AND #purgeAt > :t AND attribute_not_exists(#purging)',
+        { ':d': 'deleting', ':active': 'active', ':g': meta.deletionId, ':t': stamp, ...(meta.lock ? { ':next': meta.lock.version + 1 } : {}) }, update),
+        stateOf({ ...meta, status: 'active' }));
+    },
+    claimBucket(id, meta, now) {
+      if (meta.purging) return;
+      return transaction([{ Update: condition(metaKey(id),
+        'attribute_not_exists(#purging) AND #status = :d AND #gsi2pk = :q AND ' + (meta.deletionId ? '#deletionId = :g AND #purgeAt <= :t' : 'attribute_not_exists(#deletionId) AND attribute_not_exists(#purgeAt)'),
+        { ':d': 'deleting', ':q': 'PURGE', ':t': now, ...(meta.deletionId ? { ':g': meta.deletionId } : {}) }, 'SET #purging = :t') }]);
     },
     async listExpiredDemos({ now, limit = 100, cursor }) {
       const fixed = { gsi2pk: 'DEMO' };
       const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p AND #gsi2sk <= :t', values: { ':p': 'DEMO', ':t': `${stamp13(now)}~` }, limit, cursor, fixed, allowed: ['gsi2sk', 'pk', 'sk'] });
       return { ids: page.items.map(i => i.pk.slice(7)), nextCursor: page.nextCursor };
     },
-    async listPurgeQueue({ limit = 100, cursor }) {
+    async listPurgeQueue({ now = 9999999999999, limit = 100, cursor }) {
       const fixed = { gsi2pk: 'PURGE' };
-      const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p', values: { ':p': 'PURGE' }, limit, cursor, fixed, allowed: ['gsi2sk', 'pk', 'sk'] });
+      const page = await query({ index: 'GSI2', keyExpr: '#gsi2pk = :p AND #gsi2sk <= :t', values: { ':p': 'PURGE', ':t': stamp13(now) + '~' }, limit, cursor, fixed, allowed: ['gsi2sk', 'pk', 'sk'] });
       return { ids: page.items.map(i => i.pk.slice(7)), nextCursor: page.nextCursor };
     },
     // Also used for copies left by a refused commit: the sweep removes them unless some photo or record owns the upload by then.
-    addTombstone: (id, photo, stamp) => send(new PutCommand({ TableName: table, Item: tombItem(id, photo, stamp) })),
+    addTombstone: (id, photo, stamp) => transaction([active(id), { Put: { TableName: table, Item: tombItem(id, photo, stamp) } }]),
     async getTombstone(id, tombId) { const { Item } = await send(new GetCommand({ TableName: table, Key: { pk: pk(id), sk: `TOMB#${tombId}` }, ConsistentRead: true })); return Item; },
     async listDueTombstones({ now, limit = 100, cursor }) {
       const fixed = { gsi2pk: 'PHOTOPURGE' };

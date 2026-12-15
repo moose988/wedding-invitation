@@ -154,6 +154,8 @@ export function ownerAdapterApi(user) {
     setSize: (bucketId, gb) => api('PUT', `/b/${validId(bucketId)}/size`, { body: { gb: Number(gb) } }),
     addOwner: (bucketId, uid) => api('POST', `/b/${validId(bucketId)}/owners`, { body: { uid } }),
     removeOwner: (bucketId, uid) => api('DELETE', `/b/${validId(bucketId)}/owners/${encodeURIComponent(uid)}`),
+    trash: () => allPages(cursor => api('GET', '/admin/trash', { query: { limit: 50, ...cursor } })),
+    undoDelete: bucketId => api('POST', `/b/${validId(bucketId)}/undo-delete`),
     deleteBucket: (bucketId) => api('DELETE', `/b/${validId(bucketId)}`, { query: { confirm: validId(bucketId) } }),
     // Admin only: failed backups across ALL buckets, { failed, buckets: [{ bucketId, failed }] }.
     platformBackups: () => api('GET', '/admin/backups'),

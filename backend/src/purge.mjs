@@ -60,6 +60,52 @@ export const createDemoSweep = ({ store, files, now = Date.now }) => async (_eve
   return result;
 };
 
+// Old backed up deletes have no sparse index. Walk ALL once, checkpointing
+// each page so a timeout cannot starve older buckets. Never shorten a window.
+async function migrateLegacy(store, now, hasTime) {
+  let { done, cursor, photoCursor, bucketId } = await store.migrationProgress() || {};
+  if (done) return;
+  while (hasTime()) {
+    const page = await store.listBuckets({ limit: 1, cursor });
+    const id = page.ids[0];
+    if (id) {
+      if (bucketId !== id) photoCursor = undefined;
+      do {
+        const photos = await store.listDeleted(id, { limit: 100, cursor: photoCursor });
+        for (const d of photos.items) {
+          if (d.purgeAt !== undefined || d.restoredAt) continue;
+          if (!hasTime()) return;
+          try { await store.migrateDeleted(id, d, now()); }
+          catch (e) { if (!e.conflict) throw e; }
+        }
+        photoCursor = photos.nextCursor;
+        if (photoCursor) await store.saveMigration({ cursor, photoCursor, bucketId: id });
+      } while (photoCursor && hasTime());
+      if (photoCursor) return;
+    }
+    cursor = page.nextCursor;
+    await store.saveMigration(cursor ? { cursor } : { done: true });
+    if (!cursor) return;
+  }
+}
+
+async function purgeOwnerPhoto(store, files, { id, deletedId, due }, now) {
+  if (!TOMBSTONE_ID.test(id + '/' + deletedId)) return false;
+  const d = await store.getDeleted(id, deletedId);
+  if (!d?.deletionId || d.restoredAt || d.purgeAt !== due || due > now ||
+      d.deletedId !== deletedId || d.id + '.' + d.uploadId !== deletedId || d.bucketId !== id) return false;
+  const claimed = await store.claimPhoto(id, d, now);
+  if (!claimed?.purging || claimed.deletionId !== d.deletionId) return false;
+  if ((await store.getPhoto(id, d.id))?.uploadId === d.uploadId) return false;
+  const keys = photoObjects(id, d.id, d.uploadId);
+  await files.purgeKeys('photos', keys.photos);
+  await files.purgeKeys('backups', keys.backups);
+  // A legacy restore can still be copying for up to the API timeout.
+  if (d.legacy && now - claimed.purging < 30000) return false;
+  await store.finishPhoto(id, claimed);
+  return true;
+}
+
 // Scheduled. Purges only buckets an admin explicitly deleted through the API: listed in the PURGE index AND still
 // marked deleting on the record itself. It also repeats the purge of each guest-deleted photo once its tombstone is
 // due, which catches a failed first purge and a backup that was already running when the guest deleted.
@@ -78,12 +124,27 @@ export const createAdminSweep = ({ store, files, now = Date.now }) => async (_ev
     cursor = page.nextCursor;
   } while (cursor);
   do {
-    const page = await store.listPurgeQueue({ cursor });
+    const page = await store.listDueOwnerPhotos({ now: now(), cursor });
+    for (const row of page.items) {
+      if (now() - row.due > 3600000) result.overdue = (result.overdue || 0) + 1;
+      if (!hasTime()) { result.unfinished++; continue; }
+      try {
+        if (await purgeOwnerPhoto(store, files, row, now())) result.photos++;
+        else result.unfinished++;
+      } catch (error) { result.failed += 1; console.error(JSON.stringify({ sweep: 'owner', bucketId: row.id, error: error.name || error.message })); }
+    }
+    cursor = page.nextCursor;
+  } while (cursor && hasTime());
+  cursor = undefined;
+  do {
+    const page = await store.listPurgeQueue({ now: now(), cursor });
     for (const id of page.ids) {
       if (!hasTime()) { result.unfinished += 1; continue; }
       try {
         const meta = await store.getMeta(id, { consistent: true });
-        if (meta?.status !== 'deleting') { result.refused += 1; continue; }
+        if (meta?.bucketId !== id || meta.status !== 'deleting' || meta.purgeAt > now()) { result.refused += 1; continue; }
+        if (now() - (meta.purgeAt ?? meta.deleteRequestedAt) > 3600000) result.overdue = (result.overdue || 0) + 1;
+        await store.claimBucket(id, meta, now());
         const { done } = await purgeBucket({ store, files, bucketId: id, hasTime });
         result[done ? 'purged' : 'unfinished'] += 1;
       } catch (error) { result.failed += 1; console.error(JSON.stringify({ sweep: 'admin', bucketId: id, error: error.name || error.message })); }
@@ -105,10 +166,11 @@ export const createAdminSweep = ({ store, files, now = Date.now }) => async (_ev
         await purgeSongFiles(files, keys.filter(Boolean));
         await store.deleteSongAttempt(attempt);
         result.songs += 1;
-      } catch (error) { result.failed += 1; console.error(JSON.stringify({ sweep: 'song', code: error.code || error.name })); }
+      } catch (error) { result.failed += 1; console.error(JSON.stringify({ sweep: 'song', error: error.name || error.message })); }
     }
     cursor = page.nextCursor;
   } while (cursor);
+  try { await migrateLegacy(store, now, hasTime); } catch (error) { result.failed += 1; console.error(JSON.stringify({ sweep: 'migrate', error: error.name || error.message })); }
   console.log(JSON.stringify({ sweep: 'admin', ...result }));
   return result;
 };

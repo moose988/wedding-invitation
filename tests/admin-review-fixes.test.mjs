@@ -77,7 +77,7 @@ test("online galleries page, load thumbnails lazily and leave no demo text behin
   const [app, adapter, html] = await Promise.all(["photo-bucket/app.js", "photo-bucket/adapter-api.js", "all-events.html"].map(read));
   assert.match(app, /Load more photos/); assert.match(app, /IntersectionObserver/); assert.match(app, /concurrency: 4/); assert.match(app, /splitZipParts/);
   assert.doesNotMatch(adapter, /withThumbnails|new Map\(\)/);
-  assert.match(adapter, /deleted: bucketId/); assert.doesNotMatch(adapter, /trash/);
+  assert.match(adapter, /deleted: bucketId/); assert.doesNotMatch(adapter, /\/b\/[^\n]+\/trash/);
   assert.doesNotMatch(html, /Local demo · Photos/);
   assert.match(app, /online \? 'Share the guest link to start collecting photos\.'/);
 });

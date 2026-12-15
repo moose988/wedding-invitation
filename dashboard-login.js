@@ -13,7 +13,8 @@ import * as accountApi from "./firebase-config.js";
 import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
-import { RESET_COPY, cooldownRemainingMs, pickResetLanguage, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
+import { RESET_COPY, cooldownRemainingMs, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
+import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261215-login-redesign-1";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -25,7 +26,12 @@ const elements = {
   loginDescription: document.getElementById("loginDescription"),
   loginSubmitButton: document.getElementById("loginSubmitButton"),
   loginSubmitLabel: document.getElementById("loginSubmitLabel"),
+  emailInput: document.getElementById("loginEmail"),
   passwordInput: document.getElementById("loginPassword"),
+  emailError: document.getElementById("loginEmailError"),
+  passwordError: document.getElementById("loginPasswordError"),
+  capsHint: document.getElementById("capsLockHint"),
+  langToggle: document.getElementById("langToggle"),
   passwordToggle: document.querySelector("[data-password-toggle]"),
   eyeShow: document.querySelector("[data-eye-show]"),
   eyeHide: document.querySelector("[data-eye-hide]"),
@@ -40,16 +46,24 @@ const RESET_SENT_KEY = "qd:password-reset:last-sent";
 let resetTimer = 0;
 let resetBusy = false;
 let resetLang = "en";
+// Messages are kept as copy keys, so switching language re-renders whatever is showing.
+const ui = { lang: "en", status: null, errors: { email: null, password: null }, capsOn: false, resetMessage: null };
 
 init();
 
 function init() {
+  ui.lang = initialLanguage(window);
+  resetLang = ui.lang;
+  applyStaticCopy(document, ui.lang);
+  elements.langToggle?.addEventListener("click", toggleLanguage);
   elements.passwordToggle?.addEventListener("click", togglePasswordVisibility);
+  initFieldChecks();
   initPasswordReset();
   elements.loginForm?.addEventListener("submit", handleLogin);
+  renderDynamicCopy();
 
   if (!isFirebaseConfigured()) {
-    elements.authStatus.textContent = "Firebase is not configured yet. Dashboard access is unavailable.";
+    setStatus("notConfigured", "error");
     return;
   }
 
@@ -62,42 +76,44 @@ function init() {
       .then(() => true)
       .catch((error) => {
         console.error("Firebase session could not be prepared.", error);
-        elements.authStatus.textContent = "Dashboard sign-in could not be prepared. Please refresh and try again.";
+        setStatus("prepareFailed", "error");
         return false;
       });
   } catch (error) {
     console.error("Firebase session could not be initialized.", error);
-    elements.authStatus.textContent = "Firebase sign-in could not be initialized.";
+    setStatus("initFailed", "error");
     return;
   }
-  const statusMessage = params.get("message");
-  if (statusMessage === "signed-out") {
-    elements.authStatus.textContent = "You signed out successfully.";
-  }
-  if (statusMessage === "session-required") {
-    elements.authStatus.textContent = "Please sign in to continue to the dashboard.";
-  }
-  if (statusMessage === "access-denied") {
-    elements.authStatus.textContent = "This account does not have dashboard access for that event.";
-  }
-  if (statusMessage === "missing-wedding") {
-    elements.authStatus.textContent = "Please sign in from an event-specific dashboard link.";
-  }
-  if (statusMessage === "firebase-not-configured") {
-    elements.authStatus.textContent = "Firebase is not configured yet. Dashboard access is unavailable.";
-  }
+  const statusMessage = {
+    "signed-out": ["signedOut", "ok"],
+    "session-required": ["sessionRequired", "info"],
+    "access-denied": ["accessDenied", "error"],
+    "missing-wedding": ["missingWedding", "info"],
+    "firebase-not-configured": ["notConfigured", "error"],
+  }[params.get("message")];
+  if (statusMessage) setStatus(...statusMessage);
 }
 
 async function handleLogin(event) {
   event.preventDefault();
-  if (!services?.auth || elements.loginSubmitButton.disabled) {
-    elements.authStatus.textContent = "Firebase is not ready yet.";
+  if (elements.loginSubmitButton.disabled) return;
+  const errors = validateLogin({ email: elements.emailInput.value, password: elements.passwordInput.value });
+  setFieldError("email", errors.email);
+  setFieldError("password", errors.password);
+  if (errors.email || errors.password) {
+    setStatus(null);
+    const { emailInput, passwordInput } = elements;
+    (errors.email ? emailInput : passwordInput).focus();
+    return;
+  }
+  if (!services?.auth) {
+    setStatus("notReady", "error");
     return;
   }
 
   const email = event.currentTarget.email.value.trim();
   const password = event.currentTarget.password.value;
-  elements.authStatus.textContent = "Signing in...";
+  setStatus("signingIn", "info");
   setSubmitLoading(true);
 
   try {
@@ -106,33 +122,111 @@ async function handleLogin(event) {
     try { await redeemCustomerGrants(accountApi, services.db, user); }
     catch (error) { console.warn("Customer linking will be retried from the event list.", error.code || "unavailable"); }
     services.isAdmin = await isPlatformAdmin(accountApi, services.db, user.uid);
-    elements.authStatus.textContent = services.isAdmin ? "Opening All Events..." : "Opening My Events...";
+    setStatus(services.isAdmin ? "openingAdmin" : "openingCustomer", "ok");
     redirectAfterLogin();
   } catch (error) {
-    console.error(error);
-    elements.authStatus.textContent = "Sign-in failed. Please check your email and password.";
+    // One message for every credential failure, so the page never reveals which emails have accounts.
+    console.warn("Sign in did not complete.", error?.code || "unknown");
+    setStatus(signInErrorKey(error?.code), "error");
   } finally {
     if (!isRedirecting) {
       setSubmitLoading(false);
+      // The button was disabled while busy, which drops focus; give it back to the password field.
+      if (ui.status?.tone === "error") elements.passwordInput.focus();
     }
   }
+}
+
+function setStatus(key, tone = "info") {
+  ui.status = key ? { key, tone } : null;
+  renderStatus();
+}
+
+function renderStatus() {
+  const copy = loginCopy(ui.lang, surface());
+  elements.authStatus.textContent = ui.status ? copy[ui.status.key] || "" : "";
+  if (ui.status) elements.authStatus.dataset.tone = ui.status.tone;
+  else delete elements.authStatus.dataset.tone;
+}
+
+function setFieldError(field, key) {
+  ui.errors[field] = key || null;
+  const input = field === "email" ? elements.emailInput : elements.passwordInput;
+  const slot = field === "email" ? elements.emailError : elements.passwordError;
+  if (key) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+  slot.textContent = key ? loginCopy(ui.lang, surface())[key] : "";
+}
+
+function initFieldChecks() {
+  const { emailInput, passwordInput } = elements;
+  emailInput.addEventListener("input", () => { if (ui.errors.email) setFieldError("email", null); });
+  passwordInput.addEventListener("input", () => { if (ui.errors.password) setFieldError("password", null); });
+  // Only a finished, malformed address is flagged on blur; an empty field is left alone until submit.
+  emailInput.addEventListener("blur", () => {
+    if (!emailInput.value.trim()) return;
+    setFieldError("email", validateLogin({ email: emailInput.value, password: "x" }).email);
+  });
+  const readCaps = (event) => {
+    if (typeof event.getModifierState !== "function") return;
+    const on = event.getModifierState("CapsLock");
+    if (on !== ui.capsOn) { ui.capsOn = on; renderCaps(); }
+  };
+  passwordInput.addEventListener("keydown", readCaps);
+  passwordInput.addEventListener("keyup", readCaps);
+  passwordInput.addEventListener("blur", () => { ui.capsOn = false; renderCaps(); });
+}
+
+function renderCaps() {
+  elements.capsHint.textContent = ui.capsOn ? loginCopy(ui.lang, surface()).capsLock : "";
+}
+
+function surface() {
+  return document.body.dataset.accountSurface === "customer" ? "customer" : "admin";
+}
+
+function toggleLanguage() {
+  ui.lang = ui.lang === "ar" ? "en" : "ar";
+  resetLang = ui.lang;
+  try { localStorage.setItem(LANG_KEY, ui.lang); } catch { /* the choice still applies to this page view */ }
+  if (params.has("lang")) {
+    // Keep a shared ?lang= link from overriding the choice on reload.
+    const url = new URL(window.location.href);
+    url.searchParams.set("lang", ui.lang);
+    window.history.replaceState(window.history.state, "", url);
+  }
+  applyStaticCopy(document, ui.lang);
+  renderDynamicCopy();
+}
+
+function renderDynamicCopy() {
+  const copy = loginCopy(ui.lang, surface());
+  const visible = elements.passwordInput.type === "text";
+  elements.passwordToggle?.setAttribute("aria-label", visible ? copy.hidePassword : copy.showPassword);
+  setFieldError("email", ui.errors.email);
+  setFieldError("password", ui.errors.password);
+  renderStatus();
+  renderCaps();
+  const resetStatus = document.getElementById("resetStatus");
+  if (resetStatus && ui.resetMessage) resetStatus.textContent = resetMessageText(ui.resetMessage);
+  if (document.getElementById("resetPanel") && !document.getElementById("resetPanel").hidden) renderResetButton();
 }
 
 function togglePasswordVisibility() {
   const isVisible = elements.passwordInput.type === "text";
   elements.passwordInput.type = isVisible ? "password" : "text";
   elements.passwordToggle.setAttribute("aria-pressed", String(!isVisible));
-  elements.passwordToggle.setAttribute("aria-label", isVisible ? "Show password" : "Hide password");
+  const copy = loginCopy(ui.lang, surface());
+  elements.passwordToggle.setAttribute("aria-label", isVisible ? copy.showPassword : copy.hidePassword);
   elements.eyeShow.hidden = !isVisible;
   elements.eyeHide.hidden = isVisible;
 }
 
 function setSubmitLoading(isLoading) {
+  // Only the icon slot changes: the spinner takes the arrow's place, so nothing moves.
+  // The status line below the button says "Signing in..." for screen readers and sighted users.
   elements.loginSubmitButton.disabled = isLoading;
   elements.loginSubmitButton.setAttribute("aria-busy", String(isLoading));
-  elements.loginSubmitLabel.textContent = isLoading
-    ? "Signing in..."
-    : "Sign in";
   elements.spinner.hidden = !isLoading;
   elements.submitArrow.hidden = isLoading;
 }
@@ -186,24 +280,12 @@ function initPasswordReset() {
   const panel = document.getElementById("resetPanel");
   const form = document.getElementById("resetForm");
   if (!link || !panel || !form) return;
-  let stored = "";
-  try { stored = localStorage.getItem("qd-templates-lang") || ""; } catch { /* storage may be blocked */ }
-  resetLang = pickResetLanguage({ query: params.get("lang"), stored, browser: navigator.language });
-  const copy = RESET_COPY[resetLang];
-  panel.lang = resetLang;
-  panel.dir = resetLang === "ar" ? "rtl" : "ltr";
-  link.textContent = copy.link;
-  if (resetLang === "ar") { link.lang = "ar"; link.dir = "rtl"; }
-  document.getElementById("resetTitle").textContent = copy.title;
-  document.getElementById("resetDescription").textContent = copy.description;
-  document.getElementById("resetEmailLabel").textContent = copy.emailLabel;
-  document.getElementById("resetBackButton").textContent = copy.back;
+  // Reset copy comes from data-i18n-reset in login-i18n.js and follows the page language.
   const support = document.getElementById("resetSupportLink");
-  support.textContent = copy.stuck;
   const emailInput = document.getElementById("loginEmail");
   const resetEmail = document.getElementById("resetEmail");
   const updateSupport = () => { support.href = passwordRecoveryUrl(resetEmail.value); };
-  resetEmail.addEventListener("input", () => { updateSupport(); clearResetStatus(); });
+  resetEmail.addEventListener("input", () => { updateSupport(); clearResetStatus(); resetEmail.removeAttribute("aria-invalid"); });
 
   const setOpen = (open) => {
     panel.hidden = !open;
@@ -275,13 +357,31 @@ async function handleResetSubmit(event) {
   }
   status.dataset.tone = result.status === "sent" ? "ok" : "error";
   status.textContent = result.message;
+  ui.resetMessage = resetMessageKey(result.message);
+  const resetEmail = document.getElementById("resetEmail");
+  if (result.status === "invalid-email") resetEmail.setAttribute("aria-invalid", "true");
   renderResetButton();
-  // The send button is disabled now; keep keyboard and screen reader focus inside the panel.
-  status.focus();
+  // N1: the send button may be disabled now. Keep focus where the user can act:
+  // a sent or rate limited message gets focus, an invalid email returns to the field.
+  if (result.status === "sent" || result.status === "rate-limited") status.focus();
+  else if (result.status === "invalid-email") resetEmail.focus();
+  else status.focus();
+}
+
+// Finds which reset message is showing, so a language switch can show it in the other language.
+function resetMessageKey(message) {
+  const copy = RESET_COPY[resetLang] || RESET_COPY.en;
+  const key = Object.keys(copy).find((name) => copy[name] === message);
+  return key && !copy[key].includes("{s}") ? key : null;
+}
+
+function resetMessageText(key) {
+  return (RESET_COPY[resetLang] || RESET_COPY.en)[key] || "";
 }
 
 function clearResetStatus() {
   const status = document.getElementById("resetStatus");
   status.textContent = "";
+  ui.resetMessage = null;
   delete status.dataset.tone;
 }

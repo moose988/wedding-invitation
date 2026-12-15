@@ -1,0 +1,196 @@
+// English and Arabic copy for both sign in pages, plus the pure checks the form uses.
+// No Firebase here: it loads first, so the page shows the right language before the SDK arrives.
+import { RESET_COPY, pickResetLanguage } from "./password-reset.js?v=20261214-forgot-password-2";
+
+export const LANG_KEY = "qd-templates-lang";
+
+export const LOGIN_COPY = {
+  en: {
+    common: {
+      brandHome: "QD Events home",
+      langToggle: "عرض الصفحة بالعربية",
+      emailLabel: "Email",
+      emailPlaceholder: "name@example.com",
+      passwordLabel: "Password",
+      showPassword: "Show password",
+      hidePassword: "Hide password",
+      capsLock: "Caps Lock is on",
+      submit: "Sign in",
+      signingIn: "Signing in...",
+      emailRequired: "Enter your email address.",
+      emailInvalid: "Enter a valid email address, like name@example.com.",
+      passwordRequired: "Enter your password.",
+      credentials: "That email and password do not match. Try again or reset your password.",
+      tooMany: "Too many attempts. Please wait a few minutes and try again.",
+      network: "We could not reach the server. Check your connection and try again.",
+      notConfigured: "Sign in is not set up yet, so dashboard access is unavailable.",
+      notReady: "Sign in is still getting ready. Please try again in a moment.",
+      prepareFailed: "Sign in could not be prepared. Please refresh and try again.",
+      initFailed: "Sign in could not start. Please refresh and try again.",
+      signedOut: "You signed out successfully.",
+      sessionRequired: "Please sign in to continue to the dashboard.",
+      accessDenied: "This account does not have dashboard access for that event.",
+      missingWedding: "Please sign in from the dashboard link for your event.",
+      openingAdmin: "Opening All Events...",
+      openingCustomer: "Opening My Events...",
+    },
+    admin: {
+      docTitle: "Administrator sign in · QD Events",
+      storyEyebrow: "QD Events workspace",
+      storyTitleA: "Your events.",
+      storyTitleB: "One clear view.",
+      storyIntro: "Guests, seating, invitations and photo albums for every event you run, in one calm place.",
+      storyFoot: "Private workspace for the QD team",
+      cardEyebrow: "Administrator access",
+      title: "Welcome back.",
+      description: "Sign in to manage your events and customer accounts.",
+      footer: "Your event workspace, all in one place.",
+      switchPrompt: "Planning your own celebration?",
+      switchLink: "Customer sign in",
+    },
+    customer: {
+      docTitle: "Customer sign in · QD Events",
+      storyTitleA: "Your celebration,",
+      storyTitleB: "your people.",
+      occasionsLabel: "Events you can plan",
+      occasionWeddings: "Weddings",
+      occasionEngagement: "Engagement",
+      occasionReveal: "Gender Reveal",
+      occasionBirthdays: "Birthdays",
+      occasionCelebrations: "Celebrations",
+      artKicker: "A moment to remember",
+      artTitleA: "Made for",
+      artTitleB: "your story",
+      artDetail: "INVITATIONS · PLANNING · JOY",
+      artCaption: "Every detail, in its place",
+      cardEyebrow: "Customer access",
+      title: "Your celebration awaits",
+      description: "Sign in to manage your events, guests and seating.",
+      footer: "Invitations, guests and seating, all in one place.",
+      switchPrompt: "Part of the QD team?",
+      switchLink: "Administrator sign in",
+    },
+  },
+  ar: {
+    common: {
+      brandHome: "الصفحة الرئيسية لـ QD Events",
+      langToggle: "View this page in English",
+      emailLabel: "البريد الإلكتروني",
+      emailPlaceholder: "name@example.com",
+      passwordLabel: "كلمة المرور",
+      showPassword: "إظهار كلمة المرور",
+      hidePassword: "إخفاء كلمة المرور",
+      capsLock: "مفتاح الأحرف الكبيرة مفعّل",
+      submit: "تسجيل الدخول",
+      signingIn: "جاري تسجيل الدخول...",
+      emailRequired: "أدخل بريدك الإلكتروني.",
+      emailInvalid: "أدخل بريداً إلكترونياً صحيحاً، مثل name@example.com.",
+      passwordRequired: "أدخل كلمة المرور.",
+      credentials: "البريد الإلكتروني وكلمة المرور غير متطابقين. حاول مرة أخرى أو أعد تعيين كلمة المرور.",
+      tooMany: "محاولات كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مرة أخرى.",
+      network: "تعذر الاتصال بالخادم. تحقق من اتصالك وحاول مرة أخرى.",
+      notConfigured: "تسجيل الدخول غير مُعدّ بعد، لذلك لوحة التحكم غير متاحة.",
+      notReady: "تسجيل الدخول قيد التجهيز. يرجى المحاولة بعد لحظات.",
+      prepareFailed: "تعذر تجهيز تسجيل الدخول. يرجى تحديث الصفحة والمحاولة مرة أخرى.",
+      initFailed: "تعذر بدء تسجيل الدخول. يرجى تحديث الصفحة والمحاولة مرة أخرى.",
+      signedOut: "تم تسجيل خروجك بنجاح.",
+      sessionRequired: "يرجى تسجيل الدخول للمتابعة إلى لوحة التحكم.",
+      accessDenied: "هذا الحساب لا يملك صلاحية الوصول إلى لوحة تحكم هذه المناسبة.",
+      missingWedding: "يرجى تسجيل الدخول من رابط لوحة التحكم الخاص بمناسبتك.",
+      openingAdmin: "جاري فتح كل المناسبات...",
+      openingCustomer: "جاري فتح مناسباتي...",
+    },
+    admin: {
+      docTitle: "دخول المسؤول · QD Events",
+      storyEyebrow: "مساحة عمل QD Events",
+      storyTitleA: "مناسباتك.",
+      storyTitleB: "في رؤية واحدة واضحة.",
+      storyIntro: "الضيوف والمقاعد والدعوات وألبومات الصور لكل مناسبة تديرها، في مكان واحد هادئ.",
+      storyFoot: "مساحة عمل خاصة بفريق QD",
+      cardEyebrow: "دخول المسؤول",
+      title: "أهلاً بعودتك.",
+      description: "سجّل الدخول لإدارة مناسباتك وحسابات العملاء.",
+      footer: "مساحة عمل مناسباتك، كلها في مكان واحد.",
+      switchPrompt: "تخطط لمناسبتك الخاصة؟",
+      switchLink: "دخول العملاء",
+    },
+    customer: {
+      docTitle: "دخول العملاء · QD Events",
+      storyTitleA: "احتفالك،",
+      storyTitleB: "مع أحبّتك.",
+      occasionsLabel: "مناسبات يمكنك التخطيط لها",
+      occasionWeddings: "حفلات الزفاف",
+      occasionEngagement: "الخطوبة",
+      occasionReveal: "كشف جنس المولود",
+      occasionBirthdays: "أعياد الميلاد",
+      occasionCelebrations: "الاحتفالات",
+      artKicker: "لحظة لا تُنسى",
+      artTitleA: "صُممت",
+      artTitleB: "لقصتك",
+      artDetail: "دعوات · تخطيط · فرح",
+      artCaption: "كل تفصيل في مكانه",
+      cardEyebrow: "دخول العملاء",
+      title: "احتفالك بانتظارك",
+      description: "سجّل الدخول لإدارة مناسباتك وضيوفك وترتيب المقاعد.",
+      footer: "الدعوات والضيوف والمقاعد، كلها في مكان واحد.",
+      switchPrompt: "من فريق QD؟",
+      switchLink: "دخول المسؤول",
+    },
+  },
+};
+
+export function loginCopy(lang, surface) {
+  const set = LOGIN_COPY[lang] || LOGIN_COPY.en;
+  return { ...set.common, ...(set[surface] || set.admin) };
+}
+
+export function validateLogin({ email, password } = {}) {
+  const address = String(email || "").trim();
+  return {
+    email: !address ? "emailRequired" : /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(address) ? null : "emailInvalid",
+    password: String(password || "") ? null : "passwordRequired",
+  };
+}
+
+// Every credential style failure gets the same message, so the form never says which emails have accounts.
+export function signInErrorKey(code) {
+  if (code === "auth/too-many-requests") return "tooMany";
+  if (code === "auth/network-request-failed") return "network";
+  return "credentials";
+}
+
+export function pageSurface(doc) {
+  return doc.body?.dataset.accountSurface === "customer" ? "customer" : "admin";
+}
+
+export function initialLanguage(win) {
+  let stored = "";
+  try { stored = win.localStorage.getItem(LANG_KEY) || ""; } catch { /* storage may be blocked */ }
+  return pickResetLanguage({ query: new URLSearchParams(win.location.search).get("lang"), stored, browser: win.navigator.language });
+}
+
+// Writes every static string. Only textContent and attributes, never HTML.
+export function applyStaticCopy(doc, lang) {
+  const surface = pageSurface(doc);
+  const copy = loginCopy(lang, surface);
+  const reset = RESET_COPY[lang] || RESET_COPY.en;
+  const root = doc.documentElement;
+  root.lang = lang;
+  root.dir = lang === "ar" ? "rtl" : "ltr";
+  doc.title = copy.docTitle;
+  doc.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = copy[node.dataset.i18n] ?? node.textContent; });
+  doc.querySelectorAll("[data-i18n-reset]").forEach((node) => { node.textContent = reset[node.dataset.i18nReset] ?? node.textContent; });
+  doc.querySelectorAll("[data-i18n-aria]").forEach((node) => { node.setAttribute("aria-label", copy[node.dataset.i18nAria] ?? ""); });
+  doc.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = copy[node.dataset.i18nPlaceholder] ?? ""; });
+  const toggle = doc.getElementById("langToggle");
+  if (toggle) {
+    toggle.dataset.active = lang;
+    // Its label names the other language, so it is read in that language.
+    toggle.lang = lang === "ar" ? "en" : "ar";
+  }
+  // Releases the guard login-lang-early.js sets so Arabic never paints in English first.
+  root.removeAttribute("data-i18n-pending");
+  return copy;
+}
+
+if (typeof document !== "undefined" && typeof window !== "undefined") applyStaticCopy(document, initialLanguage(window));

@@ -112,14 +112,15 @@ test('customer sign in page carries the same panel and no failure gated WhatsApp
 });
 
 test('fix round 1: cooldown busy ring, customer motion, shared storage, focus and ltr email are wired', async () => {
-  const [js, css, motionCss, dashHtml, custHtml, access] = await Promise.all(['../dashboard-login.js', '../dashboard-login.css', '../customer-login-motion.css', '../dashboard-login.html', '../customer-login.html', '../customer-access.css'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
+  const [js, css, dashHtml, custHtml] = await Promise.all(['../dashboard-login.js', '../dashboard-login.css', '../dashboard-login.html', '../customer-login.html'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
   assert.match(js, /classList\.remove\("is-busy", "is-auto-busy"\)/);
   assert.match(js, /localStorage\.getItem\(RESET_SENT_KEY\)/);
   assert.doesNotMatch(js, /sessionStorage\.(get|set)Item\(RESET_SENT_KEY/);
   assert.match(js, /accountSurface === "customer"/);
   assert.match(js, /status\.focus\(\)/);
   assert.match(css, /planner-login__reset-form \.planner-login__submit:disabled:not\(\[aria-busy="true"\]\)\s*\{[^}]*cursor: not-allowed/);
-  assert.match(motionCss, /planner-login__reset-form > \*\s*\{\s*animation: none/);
+  // W15 removed the customer motion layer: nothing animates the reset panel or its form.
+  assert.doesNotMatch(css, /planner-login__reset[^{]*\{[^}]*animation(?!: none)/);
   for (const html of [dashHtml, custHtml]) { assert.match(html, /id="resetEmail"[^>]*dir="ltr"/); assert.match(html, /id="resetStatus"[^>]*tabindex="-1"/); }
-  assert.doesNotMatch(access, /customer-login__recovery/);
+  assert.doesNotMatch(custHtml, /customer-login__recovery|customer-access\.css/);
 });

@@ -1,485 +1,416 @@
+/* Sign in pages (administrator and customer). One stylesheet, no dashboard.css.
+   Mobile first: top bar and one card. From 960px: framed brand panel beside a cardless form.
+   Logical properties throughout so Arabic (dir="rtl") mirrors without extra rules. */
+
+/* Metric matched fallbacks: while Fraunces and Manrope load, the local fallback is scaled to
+   the same width, so headings wrap the same way and nothing below them jumps on font swap.
+   Ratios measured in Chromium: Fraunces / Georgia 1.047, Manrope / Arial 1.043. */
+@font-face {
+  font-family: "Fraunces Fallback";
+  src: local("Georgia");
+  size-adjust: 104.7%;
+}
+
+@font-face {
+  font-family: "Manrope Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 104.3%;
+}
+
 .planner-login-page {
   --login-bg: #f4efe5;
   --login-paper: #fffdf8;
-  --login-paper-deep: #eee4d2;
-  --login-ink: #25352e;
-  --login-muted: #65716a;
-  --login-border: #ded3c0;
+  --login-field: #fffefb;
+  --login-ink: #22302a;
+  --login-text: #33443b;
+  --login-muted: #5b675f;
+  --login-line: #ddd3c1;
+  --login-line-strong: #cbbd9f;
   --login-emerald: #1f5a4d;
-  --login-emerald-deep: #17463c;
+  --login-emerald-deep: #163f36;
   --login-gold: #b89156;
-  --login-gold-soft: #e9d8b8;
-  --login-shadow: 0 24px 70px rgba(54, 53, 42, 0.12);
+  --login-gold-text: #80602c;
+  --login-danger: #9b3a2e;
+  --login-caps: #7a5410;
+  --login-ring: 0 0 0 4px rgba(31, 90, 77, 0.16);
+  --login-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --login-font-ui: "Manrope", "Manrope Fallback", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --login-font-display: "Fraunces", "Fraunces Fallback", Georgia, serif;
+  --login-font-ar: "IBM Plex Sans Arabic", "Manrope", "Manrope Fallback", system-ui, sans-serif;
+  margin: 0;
   min-width: 320px;
-  min-height: 100vh;
   min-height: 100svh;
-  overflow-x: clip;
   background:
-    radial-gradient(ellipse at 17% 15%, rgba(222, 205, 168, 0.34), transparent 34%),
-    radial-gradient(ellipse at 82% 85%, rgba(180, 203, 188, 0.28), transparent 31%),
+    radial-gradient(ellipse 60% 45% at 12% 0%, rgba(222, 205, 168, 0.38), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 100% 100%, rgba(180, 203, 188, 0.3), transparent 70%),
     var(--login-bg);
   color: var(--login-ink);
-  font-family: "Manrope", system-ui, sans-serif;
+  font: 400 15px/1.6 var(--login-font-ui);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
 }
 
-.planner-login-page * {
+html:has(.planner-login-page) {
+  -webkit-tap-highlight-color: transparent;
+  background: #f4efe5;
+}
+
+.planner-login-page *,
+.planner-login-page *::before,
+.planner-login-page *::after {
   box-sizing: border-box;
 }
 
-.planner-login-page button,
-.planner-login-page input {
+/* Zero specificity, so component rules (like the 16px input font) always win. */
+:where(.planner-login-page) :where(button, input) {
   font: inherit;
 }
 
+/* Beats skeleton.css's tinted tap highlight; every button here has its own :active state. */
+.planner-login-page button {
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+:lang(ar) .planner-login-page,
+.planner-login-page:lang(ar) {
+  font-family: var(--login-font-ar);
+}
+
+/* Arabic letters join: never inherit Latin tracking or uppercase. */
+:lang(ar) .planner-login__eyebrow,
+:lang(ar) .planner-login__card-eyebrow,
+:lang(ar) .planner-login__panel-title,
+:lang(ar) .planner-login__card h1,
+:lang(ar) .planner-login__reset h2,
+:lang(ar) .planner-login__invitation-kicker,
+:lang(ar) .planner-login__invitation-detail,
+:lang(ar) .planner-login__invitation-title,
+:lang(ar) .planner-login__occasions li,
+:lang(ar) .planner-login__brand {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Arabic visitors: hidden until login-i18n.js has written the copy; never stranded. */
+html[data-i18n-pending] .planner-login {
+  visibility: hidden;
+  animation: 0s linear 1.2s forwards login-reveal;
+}
+
+@keyframes login-reveal {
+  to { visibility: visible; }
+}
+
+/* ---------- Page frame ---------- */
+
 .planner-login {
-  position: relative;
-  display: grid;
-  min-height: 100vh;
+  display: flex;
   min-height: 100svh;
+  flex-direction: column;
   align-items: center;
-  overflow-x: clip;
-  padding: max(30px, env(safe-area-inset-top)) max(34px, env(safe-area-inset-right)) max(30px, env(safe-area-inset-bottom)) max(34px, env(safe-area-inset-left));
-  isolation: isolate;
+  padding-block: env(safe-area-inset-top, 0px) max(24px, env(safe-area-inset-bottom, 0px));
+  padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px));
 }
 
-.planner-login::before {
-  position: absolute;
-  z-index: -1;
-  width: min(34vw, 460px);
-  aspect-ratio: 1;
-  border: 1px solid rgba(184, 145, 86, 0.13);
-  border-radius: 50%;
-  content: "";
-  pointer-events: none;
+.planner-login__panel {
+  display: none;
 }
 
-.planner-login::before {
-  top: -22vw;
-  left: -12vw;
+.planner-login__form-side {
+  display: flex;
+  width: 100%;
+  max-width: 460px;
+  flex: 1 0 auto;
+  flex-direction: column;
 }
 
-.planner-login__layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(370px, 440px);
+.planner-login__topbar {
+  display: flex;
+  min-height: 72px;
   align-items: center;
-  gap: clamp(48px, 8vw, 124px);
-  width: min(100%, 1240px);
-  margin: 0 auto;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.planner-login__story {
-  min-width: 0;
-}
+/* ---------- Brand ---------- */
 
 .planner-login__brand {
   display: inline-flex;
+  min-height: 44px;
   align-items: center;
-  gap: 11px;
-  color: var(--login-ink);
+  gap: 10px;
+  border-radius: 12px;
+  color: inherit;
+  font-family: var(--login-font-ui);
   font-size: 15px;
   font-weight: 800;
-  letter-spacing: 0.025em;
+  letter-spacing: 0.02em;
   text-decoration: none;
 }
 
 .planner-login__brand-mark {
   display: grid;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
+  flex: none;
   place-items: center;
-  border: 1px solid rgba(184, 145, 86, 0.52);
+  border: 1px solid rgba(184, 145, 86, 0.55);
   border-radius: 50%;
-  background: rgba(255, 253, 248, 0.72);
+  background: rgba(255, 253, 248, 0.75);
   color: var(--login-emerald);
 }
 
 .planner-login__brand-mark svg {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.15;
+  stroke-width: 1.2;
 }
 
-.planner-login__story-copy {
-  max-width: 590px;
-  margin-top: clamp(34px, 5vh, 54px);
-}
+/* ---------- Language toggle (same control as the templates page) ---------- */
 
-.planner-login__eyebrow,
-.planner-login__card-eyebrow {
-  margin: 0 0 12px;
-  color: var(--login-emerald);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.17em;
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-
-.planner-login__story h1,
-.planner-login__card h2 {
-  margin: 0;
-  color: var(--login-ink);
-  font-family: "Fraunces", Georgia, serif;
-  font-weight: 500;
-  letter-spacing: -0.045em;
-}
-
-.planner-login__story h1 {
-  max-width: 640px;
-  font-size: clamp(3.15rem, 5.1vw, 4.8rem);
-  line-height: 0.99;
-}
-
-.planner-login__story h1 em {
-  color: var(--login-emerald);
-  font-weight: 500;
-}
-
-.planner-login__intro {
-  max-width: 440px;
-  margin: 20px 0 0;
-  color: var(--login-muted);
-  font-size: 15px;
-  line-height: 1.75;
-}
-
-.planner-login__occasions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 20px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.planner-login__occasions li {
-  padding: 7px 11px;
-  border: 1px solid rgba(184, 145, 86, 0.32);
+.planner-login__lang {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--login-line);
   border-radius: 999px;
-  background: rgba(255, 253, 248, 0.48);
-  color: #56645b;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.025em;
+  background: rgba(255, 253, 248, 0.8);
+  color: var(--login-muted);
+  cursor: pointer;
+  direction: ltr;
+  transition: border-color 160ms ease;
 }
 
-.planner-login__art {
-  position: relative;
-  width: min(100%, 550px);
-  height: clamp(250px, 30vw, 350px);
-  margin: 14px 0 0 -12px;
-  isolation: isolate;
-}
-
-.planner-login__arch {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-
-.planner-login__arch-fill {
-  fill: rgba(226, 218, 197, 0.42);
-}
-
-.planner-login__arch-line,
-.planner-login__arch-inner,
-.planner-login__botanical,
-.planner-login__botanical-leaf,
-.planner-login__balloon,
-.planner-login__balloon-line,
-.planner-login__cap {
-  fill: none;
-  stroke: rgba(93, 121, 101, 0.68);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.45;
-}
-
-.planner-login__arch-inner {
-  stroke: rgba(184, 145, 86, 0.32);
-  stroke-width: 1;
-}
-
-.planner-login__botanical-leaf {
-  fill: rgba(132, 156, 132, 0.17);
-  stroke-width: 1.1;
-}
-
-.planner-login__balloon,
-.planner-login__balloon-line,
-.planner-login__cap {
-  stroke: rgba(184, 145, 86, 0.7);
-}
-
-.planner-login__art-glow {
-  position: absolute;
-  z-index: -1;
-  inset: 31% 20% 2%;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, rgba(184, 145, 86, 0.2), transparent 68%);
-  filter: blur(14px);
-}
-
-.planner-login__art-card {
-  position: absolute;
-  top: 13%;
-  left: 30%;
-  width: 42%;
-  height: 63%;
-  border: 1px solid rgba(184, 145, 86, 0.4);
-  border-radius: 5px;
-  background: #f8f3e9;
-  box-shadow: 0 16px 30px rgba(78, 68, 48, 0.1);
-}
-
-.planner-login__art-card--back {
-  z-index: 1;
-  transform: translate(-28px, 13px) rotate(-12deg);
-}
-
-.planner-login__art-card--middle {
-  z-index: 2;
-  transform: translate(28px, 10px) rotate(10deg);
-  background: #e9efe8;
-}
-
-.planner-login__envelope {
-  position: absolute;
-  z-index: 3;
-  right: 10%;
-  bottom: 8%;
-  left: 13%;
-  height: 41%;
-  overflow: hidden;
-  border: 1px solid rgba(184, 145, 86, 0.45);
-  border-radius: 9px;
-  background: linear-gradient(145deg, #e4d4b9, #f3e8d5 48%, #ddc9a7);
-  box-shadow: 0 24px 36px rgba(68, 61, 47, 0.15);
-  transform: rotate(-1.5deg);
-}
-
-.planner-login__envelope-fold {
-  position: absolute;
-  inset: -41% 0 auto;
-  height: 83%;
-  border: 1px solid rgba(184, 145, 86, 0.3);
-  background: linear-gradient(155deg, #f5ead7, #e7d6b8);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-
-.planner-login__invitation {
-  position: absolute;
-  z-index: 4;
-  top: 8%;
-  left: 34%;
-  display: flex;
-  width: 39%;
-  height: 69%;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 20px 15px;
-  border: 1px solid rgba(184, 145, 86, 0.48);
-  border-radius: 5px;
-  background:
-    linear-gradient(rgba(255, 253, 248, 0.97), rgba(255, 253, 248, 0.97)),
-    repeating-linear-gradient(45deg, transparent 0 8px, rgba(184, 145, 86, 0.1) 8px 9px);
-  box-shadow: 0 20px 40px rgba(52, 55, 46, 0.18);
+.planner-login__lang span {
+  min-width: 40px;
+  padding: 9px 12px;
+  border-radius: 999px;
+  font: 700 13px/18px var(--login-font-ui);
   text-align: center;
-  transform: rotate(-1.5deg);
+  transition: background-color 200ms ease, color 200ms ease;
 }
 
-.planner-login__invitation-rule {
-  width: 31px;
-  height: 1px;
-  margin-bottom: 12px;
-  background: var(--login-gold);
+.planner-login__lang span[data-lang="ar"] {
+  font-family: var(--login-font-ar);
+  font-size: 16px;
+  font-weight: 600;
 }
 
-.planner-login__invitation-kicker,
-.planner-login__invitation-detail {
-  color: #7b806e;
-  font-size: clamp(6px, 0.65vw, 8px);
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  line-height: 1.5;
+.planner-login__lang[data-active="en"] span[data-lang="en"],
+.planner-login__lang[data-active="ar"] span[data-lang="ar"] {
+  background: var(--login-emerald);
+  color: var(--login-paper);
 }
 
-.planner-login__invitation-title {
-  margin: 13px 0;
-  color: var(--login-emerald);
-  font-family: "Fraunces", Georgia, serif;
-  font-size: clamp(1.35rem, 2.25vw, 2rem);
-  line-height: 1.02;
-}
-
-.planner-login__invitation-flower {
-  width: 17px;
-  height: 17px;
-  margin-top: 10px;
-  color: var(--login-gold);
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.3;
-}
-
-.planner-login__wax-seal {
-  position: absolute;
-  z-index: 5;
-  bottom: 19%;
-  left: 53%;
-  display: grid;
-  width: 39px;
-  height: 39px;
-  place-items: center;
-  border: 1px solid rgba(255, 253, 248, 0.62);
-  border-radius: 50%;
-  background: #255b4e;
-  box-shadow: 0 5px 12px rgba(35, 57, 48, 0.22);
-  color: #f5e7cf;
-  font-family: "Fraunces", Georgia, serif;
-  font-size: 20px;
-  font-style: italic;
-}
-
-.planner-login__art-caption {
-  position: absolute;
-  right: 8%;
-  bottom: -1%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #66756b;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.planner-login__art-caption span {
-  width: 24px;
-  height: 1px;
-  background: var(--login-gold);
-}
-
-.planner-login__form-side {
-  width: 100%;
-}
+/* ---------- Card ---------- */
 
 .planner-login__card {
   width: 100%;
-  padding: clamp(30px, 3.3vw, 44px);
-  border: 1px solid rgba(205, 187, 151, 0.58);
+  padding: 30px 24px 22px;
+  border: 1px solid rgba(205, 187, 151, 0.6);
   border-radius: 24px;
-  background: rgba(255, 253, 248, 0.96);
-  box-shadow: var(--login-shadow);
+  background: var(--login-paper);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 24px 60px -28px rgba(54, 53, 42, 0.28);
+}
+
+.planner-login__card-eyebrow,
+.planner-login__eyebrow {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  line-height: 18px;
+  text-transform: uppercase;
 }
 
 .planner-login__card-eyebrow {
-  margin-bottom: 12px;
-  color: var(--login-gold);
+  color: var(--login-gold-text);
 }
 
-.planner-login__card h2 {
-  font-size: clamp(2.15rem, 3.2vw, 2.8rem);
-  line-height: 1.04;
+.planner-login__card h1 {
+  margin: 0;
+  color: var(--login-ink);
+  font-family: var(--login-font-display);
+  font-size: 34px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 40px;
+  font-optical-sizing: auto;
 }
 
-.planner-login__card-heading > p:last-child {
-  margin: 12px 0 0;
+:lang(ar) .planner-login__card h1 {
+  font-family: var(--login-font-ar);
+  font-size: 30px;
+  font-weight: 600;
+}
+
+/* On a narrow card the customer title is two lines in English and one in Arabic, and the
+   lede wraps differently per language and font load state. Hold two lines of each there,
+   so switching language or a late font never moves the form. Wider cards fit one line. */
+@media (max-width: 479px) {
+  .customer-login-page .planner-login__card h1 {
+    min-height: 80px;
+  }
+
+  .planner-login__lede {
+    min-height: 48px;
+  }
+}
+
+.planner-login__lede {
+  margin: 10px 0 0;
   color: var(--login-muted);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 15px;
+  line-height: 24px;
+  text-wrap: pretty;
 }
 
-.planner-login__form {
+/* ---------- Form ---------- */
+
+.planner-login__form,
+.planner-login__reset-form {
   display: grid;
-  gap: 19px;
-  margin-top: 30px;
+  margin-top: 20px;
+}
+
+.planner-login__reset-form {
+  gap: 12px;
+  margin-top: 20px;
 }
 
 .planner-login__field {
   display: grid;
-  gap: 8px;
-  color: #384940;
-  font-size: 13px;
-  font-weight: 700;
+  min-width: 0;
 }
 
-.planner-login__field input {
+.planner-login__label {
+  margin-block-end: 8px;
+  color: var(--login-text);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+:lang(ar) .planner-login__label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.planner-login__input {
   width: 100%;
   min-width: 0;
-  min-height: 52px;
-  padding: 0 15px;
-  border: 1px solid #d9d2c5;
-  border-radius: 11px;
-  outline: none;
-  background: #fffefa;
-  color: #24372e;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.4;
-  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+  height: 52px;
+  margin: 0;
+  padding-inline: 16px;
+  border: 1px solid #d3c9b7;
+  border-radius: 12px;
+  outline: 2px solid transparent;
+  background: var(--login-field);
+  color: var(--login-ink);
+  font: 500 16px/24px var(--login-font-ui);
+  text-overflow: ellipsis;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
-.planner-login__field input::placeholder {
-  color: #92978e;
+.planner-login__input::placeholder {
+  color: #8c9189;
   opacity: 1;
 }
 
-.planner-login__field input:focus-visible {
+.planner-login__input:focus-visible,
+.planner-login__input:focus {
   border-color: var(--login-emerald);
   background: #fff;
-  box-shadow: 0 0 0 4px rgba(31, 90, 77, 0.13);
+  box-shadow: var(--login-ring);
 }
 
+.planner-login__input[aria-invalid="true"] {
+  border-color: var(--login-danger);
+}
+
+.planner-login__input[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 4px rgba(155, 58, 46, 0.14);
+}
+
+/* Error slots always hold one line, so an error never pushes the form down. */
+.planner-login__field-error {
+  display: flex;
+  min-height: 20px;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--login-danger);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.planner-login__field-error:not(:empty)::before,
+.planner-login__status[data-tone="error"]:not(:empty)::before {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background: currentColor;
+  content: "";
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6h1.5V12h-1.5v-1.5Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6h1.5V12h-1.5v-1.5Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.planner-login__field-error:not(:empty),
+.planner-login__status:not(:empty) {
+  animation: login-message-in 180ms var(--login-ease-out);
+}
+
+@keyframes login-message-in {
+  from { opacity: 0; }
+}
+
+.planner-login__field + .planner-login__field {
+  margin-top: 4px;
+}
+
+/* Password: the toggle sits inside the field at its end. */
 .planner-login__password-wrap {
   position: relative;
-  display: block;
 }
 
-.planner-login__password-wrap input {
-  padding-right: 58px;
+.planner-login__password-wrap .planner-login__input {
+  padding-inline-end: 56px;
+}
+
+/* The password value is always left to right, so on an Arabic page its padding is set
+   physically to match where the toggle sits (inline end of the rtl page = left). */
+html[dir="rtl"] .planner-login__password-wrap .planner-login__input {
+  padding-left: 56px;
+  padding-right: 16px;
 }
 
 .planner-login__password-toggle {
   position: absolute;
-  top: 50%;
-  right: 4px;
   display: grid;
   width: 44px;
-  height: 44px;
+  inset-block: 4px;
+  inset-inline-end: 4px;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
-  color: #67766d;
+  color: #5f6d65;
   cursor: pointer;
-  transform: translateY(-50%);
-  transition: background-color 160ms ease, color 160ms ease;
-}
-
-.planner-login__password-toggle:hover {
-  background: #edf2ed;
-  color: var(--login-emerald-deep);
-}
-
-.planner-login__password-toggle:focus-visible,
-.planner-login__submit:focus-visible,
-.planner-login__brand:focus-visible {
-  outline: 3px solid rgba(31, 90, 77, 0.36);
-  outline-offset: 3px;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .planner-login__password-toggle svg,
@@ -499,88 +430,260 @@
   display: none;
 }
 
-.planner-login__submit {
+/* Caps Lock hint and Forgot password share one fixed height row under the password. */
+.planner-login__assist {
   display: flex;
-  min-height: 54px;
+  min-height: 44px;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 4px;
-  padding: 12px 18px;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  background: var(--login-emerald);
-  box-shadow: 0 7px 16px rgba(31, 90, 77, 0.15);
-  color: #fffdf8;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 800;
-  transition: background-color 180ms ease, box-shadow 180ms ease, transform 120ms ease;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -2px;
 }
 
-.planner-login__submit:hover:not(:disabled) {
-  background: var(--login-emerald-deep);
-  box-shadow: 0 10px 21px rgba(31, 90, 77, 0.22);
+.planner-login__caps {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--login-caps);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.planner-login__caps:not(:empty)::before {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  background: currentColor;
+  content: "";
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M8 2 2.5 8H5.5v3h5V8h3L8 2ZM5.5 13.5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M8 2 2.5 8H5.5v3h5V8h3L8 2ZM5.5 13.5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.planner-login__forgot,
+.planner-login__link-button {
+  display: inline-flex;
+  min-height: 44px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--login-emerald);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
+  text-decoration: underline;
+  text-decoration-color: rgba(31, 90, 77, 0.35);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color 150ms ease, color 150ms ease;
+}
+
+.planner-login__forgot {
+  margin-inline-start: auto;
+  margin-inline-end: -4px;
+}
+
+/* ---------- Submit ---------- */
+
+.planner-login__submit {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-height: 54px;
+  margin-top: 10px;
+  padding: 12px 56px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--login-emerald);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 12px 24px -12px rgba(22, 63, 54, 0.6);
+  color: var(--login-paper);
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 24px;
+  transition: background-color 160ms ease, box-shadow 160ms ease, transform 160ms var(--login-ease-out);
 }
 
 .planner-login__submit:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.98);
 }
 
-.planner-login__submit:disabled {
-  cursor: wait;
-  opacity: 0.82;
+/* The icon lives in a fixed slot at the inline end: swapping arrow for spinner moves nothing. */
+.planner-login__submit-icon {
+  position: absolute;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  inset-block-start: 50%;
+  inset-inline-end: 20px;
+  margin-block-start: -10px;
+  place-items: center;
 }
 
 .planner-login__submit-arrow {
-  margin-left: auto;
+  --nudge: 0px;
+  transform: translateX(var(--nudge));
+  transition: transform 200ms var(--login-ease-out);
+}
+
+html[dir="rtl"] .planner-login__submit-arrow {
+  transform: scaleX(-1) translateX(var(--nudge));
 }
 
 .planner-login__spinner {
-  margin-left: auto;
-  animation: planner-login-spin 900ms linear infinite;
+  animation: login-spin 700ms linear infinite;
 }
 
 .planner-login__spinner circle {
   stroke: currentColor;
-  stroke-dasharray: 42 18;
-  stroke-width: 2;
+  stroke-dasharray: 40 20;
+  stroke-width: 2.2;
 }
 
-@keyframes planner-login-spin {
+@keyframes login-spin {
   to { transform: rotate(360deg); }
 }
 
+.planner-login__submit[aria-busy="true"] {
+  background: var(--login-emerald-deep);
+  cursor: progress;
+}
+
+/* skeleton.css paints a busy ring before every busy button's text; this button has its own spinner. */
+.planner-login__submit.is-busy::before {
+  display: none;
+  content: none;
+}
+
+.planner-login__form .planner-login__submit.is-busy {
+  opacity: 1;
+}
+
+.planner-login__submit:disabled {
+  opacity: 1;
+}
+
+.planner-login__reset-form .planner-login__submit {
+  margin-top: 0;
+  padding-inline: 20px;
+}
+
+.planner-login__reset-form .planner-login__submit:disabled:not([aria-busy="true"]) {
+  background: #5d7f74;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* ---------- Status, reset panel, footer ---------- */
+
+/* Two reserved lines below the button: credential errors and "Signing in..." never move the form. */
 .planner-login__status {
-  min-height: 28px;
+  display: flex;
+  min-height: 40px;
+  align-items: flex-start;
+  gap: 8px;
   margin: 12px 0 0;
-  color: #8a4b3d;
-  font-size: 12px;
+  color: var(--login-muted);
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
-.planner-login__status:empty {
-  min-height: 15px;
+.planner-login__status[data-tone="error"] {
+  color: var(--login-danger);
+}
+
+.planner-login__status[data-tone="error"]:not(:empty)::before {
+  margin-top: 3px;
+}
+
+.planner-login__status[data-tone="ok"] {
+  color: var(--login-emerald);
+}
+
+.planner-login__form[hidden],
+.planner-login__status[hidden],
+.planner-login__reset[hidden] {
+  display: none;
+}
+
+.planner-login__reset h2 {
+  margin: 26px 0 6px;
+  color: var(--login-ink);
+  font-family: var(--login-font-display);
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 30px;
+}
+
+:lang(ar) .planner-login__reset h2 {
+  font-family: var(--login-font-ar);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.planner-login__reset > p {
+  margin: 0;
+  color: var(--login-muted);
+  font-size: 15px;
+  line-height: 24px;
+}
+
+.planner-login__reset .planner-login__reset-status {
+  margin-top: 12px;
+  color: var(--login-emerald-deep);
+}
+
+.planner-login__reset .planner-login__reset-status[data-tone="error"] {
+  color: var(--login-danger);
+}
+
+.planner-login__reset-status:focus {
+  outline: none;
+}
+
+.planner-login__reset-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.planner-login__reset-links .planner-login__support {
+  color: var(--login-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration-color: rgba(91, 103, 95, 0.4);
 }
 
 .planner-login__card-footer {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  margin-top: 14px;
-  padding-top: 18px;
-  border-top: 1px solid rgba(205, 187, 151, 0.46);
-  color: #69766e;
-  font-size: 11px;
-  line-height: 1.6;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(205, 187, 151, 0.5);
+  color: var(--login-muted);
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .planner-login__footer-mark {
   width: 16px;
   height: 16px;
-  flex: 0 0 auto;
+  flex: none;
   color: var(--login-gold);
   fill: none;
   stroke: currentColor;
@@ -590,277 +693,632 @@
 }
 
 .planner-login__form-note {
-  margin: 16px 0 0;
-  color: #778078;
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  margin: 18px 0 0;
+  color: var(--login-muted);
+  font-size: 14px;
+  line-height: 20px;
   text-align: center;
 }
 
-@media (max-width: 900px) {
-  .planner-login {
-    align-items: start;
-    padding-top: max(28px, env(safe-area-inset-top));
-    padding-bottom: max(32px, env(safe-area-inset-bottom));
+.planner-login__form-note a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  padding-inline: 2px;
+  border-radius: 8px;
+  color: var(--login-emerald);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: rgba(31, 90, 77, 0.35);
+  text-underline-offset: 4px;
+}
+
+/* ---------- Focus (keyboard only, always visible) ---------- */
+
+.planner-login__lang:focus-visible,
+.planner-login__brand:focus-visible,
+.planner-login__password-toggle:focus-visible,
+.planner-login__forgot:focus-visible,
+.planner-login__link-button:focus-visible,
+.planner-login__form-note a:focus-visible,
+.planner-login__submit:focus-visible {
+  outline: 2px solid var(--login-emerald);
+  outline-offset: 3px;
+}
+
+.planner-login__password-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.planner-login__panel .planner-login__brand:focus-visible {
+  outline-color: #e9d8b8;
+}
+
+/* ---------- Hover, only where a mouse can hover ---------- */
+
+@media (hover: hover) and (pointer: fine) {
+  .planner-login__lang:hover {
+    border-color: var(--login-line-strong);
   }
 
-  .planner-login__layout {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    gap: 12px;
-    width: min(100%, 520px);
+  .planner-login__input:hover:not(:focus) {
+    border-color: #bfb399;
   }
 
-  .planner-login__story {
-    width: 100%;
+  .planner-login__password-toggle:hover {
+    background: #eef2ec;
+    color: var(--login-emerald-deep);
   }
 
-  .planner-login__story-copy {
-    margin-top: 28px;
+  .planner-login__forgot:hover,
+  .planner-login__link-button:hover,
+  .planner-login__form-note a:hover {
+    color: var(--login-emerald-deep);
+    text-decoration-color: currentColor;
   }
 
-  .planner-login__story h1 {
-    max-width: 520px;
-    font-size: clamp(2.8rem, 8vw, 4.2rem);
+  .planner-login__submit:hover:not(:disabled) {
+    background: var(--login-emerald-deep);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 14px 28px -12px rgba(22, 63, 54, 0.7);
   }
 
-  .planner-login__intro {
-    margin-top: 13px;
-    font-size: 14px;
-  }
-
-  .planner-login__occasions {
-    margin-top: 15px;
-  }
-
-  .planner-login__art {
-    width: min(100%, 430px);
-    height: 245px;
-    margin: -2px auto 0;
-  }
-
-  .planner-login__form-side {
-    width: min(100%, 440px);
-  }
-
-  .planner-login__card {
-    padding: 34px;
+  .planner-login__submit:hover:not(:disabled) .planner-login__submit-arrow {
+    --nudge: 3px;
   }
 }
 
-@media (max-width: 540px) {
+/* ---------- Small phones ---------- */
+
+@media (max-width: 380px) {
   .planner-login {
-    padding-right: max(20px, env(safe-area-inset-right));
-    padding-left: max(20px, env(safe-area-inset-left));
+    padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+  }
+
+  .planner-login__card {
+    padding: 26px 18px 18px;
+    border-radius: 20px;
+  }
+
+  .planner-login__card h1 {
+    font-size: 30px;
+    line-height: 36px;
+  }
+
+  :lang(ar) .planner-login__card h1 {
+    font-size: 27px;
   }
 
   .planner-login__brand {
     font-size: 14px;
   }
+}
 
-  .planner-login__brand-mark {
-    width: 34px;
-    height: 34px;
+/* ---------- Desktop: framed brand panel beside a cardless form ---------- */
+
+@media (min-width: 960px) {
+  .planner-login {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    align-items: stretch;
+    padding: 16px;
   }
 
-  .planner-login__brand-mark svg {
-    width: 19px;
-    height: 19px;
+  .planner-login__panel {
+    position: sticky;
+    inset-block-start: 16px;
+    display: flex;
+    height: calc(100svh - 32px);
+    min-height: 600px;
+    flex-direction: column;
+    overflow: hidden;
+    padding: clamp(36px, 3.6vw, 56px);
+    border-radius: 28px;
+    isolation: isolate;
   }
 
-  .planner-login__story-copy {
-    margin-top: 23px;
+  /* The frame: a fine gold hairline inset from the panel edge. */
+  .planner-login__panel::before {
+    position: absolute;
+    z-index: -1;
+    inset: 14px;
+    border: 1px solid rgba(184, 145, 86, 0.32);
+    border-radius: 18px;
+    content: "";
+    pointer-events: none;
   }
 
-  .planner-login__eyebrow,
-  .planner-login__card-eyebrow {
-    margin-bottom: 8px;
-    font-size: 10px;
+  .planner-login__panel-copy {
+    max-width: 560px;
+    margin-block: auto;
   }
 
-  .planner-login__story h1 {
-    max-width: 400px;
-    font-size: clamp(2.45rem, 10vw, 3.35rem);
+  .planner-login__panel-title {
+    margin: 0;
+    font-family: var(--login-font-display);
+    font-size: clamp(3rem, 4.4vw, 4.4rem);
+    font-weight: 500;
+    letter-spacing: -0.035em;
     line-height: 1.02;
+    font-optical-sizing: auto;
+    text-wrap: balance;
+  }
+
+  .planner-login__panel-title em {
+    display: block;
+    font-style: italic;
+  }
+
+  :lang(ar) .planner-login__panel-title {
+    font-family: var(--login-font-ar);
+    font-size: clamp(2.5rem, 3.6vw, 3.6rem);
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  :lang(ar) .planner-login__panel-title em {
+    font-style: normal;
   }
 
   .planner-login__intro {
-    max-width: 370px;
+    max-width: 440px;
+    margin: 22px 0 0;
+    font-size: 16px;
+    line-height: 26px;
+  }
+
+  .planner-login__eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .planner-login__eyebrow-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--login-gold);
+  }
+
+  .planner-login__panel-foot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
     font-size: 13px;
-    line-height: 1.6;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 20px;
   }
 
-  .planner-login__occasions {
-    gap: 6px;
-    margin-top: 12px;
+  :lang(ar) .planner-login__panel-foot {
+    letter-spacing: 0;
   }
 
-  .planner-login__occasions li {
-    padding: 6px 9px;
-    font-size: 10px;
-  }
-
-  .planner-login__art {
-    height: 176px;
-    margin-top: -2px;
-  }
-
-  .planner-login__art-caption {
-    right: 1%;
-    bottom: -2%;
-    font-size: 9px;
-  }
-
-  .planner-login__art-caption span {
-    width: 16px;
+  .planner-login__panel-rule {
+    width: 28px;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.6;
   }
 
   .planner-login__form-side {
+    display: grid;
+    max-width: none;
+    min-height: calc(100svh - 32px);
+    grid-template-rows: auto 1fr auto;
+    justify-items: center;
+    padding-inline: clamp(32px, 5vw, 80px);
+  }
+
+  .planner-login__topbar {
     width: 100%;
+    min-height: 60px;
+    justify-content: flex-end;
+  }
+
+  .planner-login__brand--compact {
+    display: none;
   }
 
   .planner-login__card {
-    padding: 26px 22px 22px;
-    border-radius: 19px;
+    width: min(100%, 400px);
+    align-self: center;
+    padding: 24px 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
   }
 
-  .planner-login__card h2 {
-    font-size: 2.15rem;
+  .planner-login__card h1 {
+    font-size: 40px;
+    line-height: 46px;
   }
 
-  .planner-login__card-heading > p:last-child {
-    margin-top: 9px;
-    font-size: 13px;
+  :lang(ar) .planner-login__card h1 {
+    font-size: 34px;
+    line-height: 46px;
   }
 
-  .planner-login__form {
-    gap: 16px;
-    margin-top: 24px;
-  }
-
-  .planner-login__card-footer {
-    margin-top: 9px;
-    padding-top: 14px;
+  .customer-login-page .planner-login__card h1 {
+    min-height: 92px;
   }
 
   .planner-login__form-note {
-    margin-top: 12px;
+    align-self: end;
+    margin: 0;
+    padding-block-end: 8px;
   }
 }
 
-@media (max-width: 360px) {
-  .planner-login {
-    padding-right: max(16px, env(safe-area-inset-right));
-    padding-left: max(16px, env(safe-area-inset-left));
+/* Administrator panel: deep emerald, quiet and typographic. */
+@media (min-width: 960px) {
+  .admin-login-page .planner-login__panel {
+    background:
+      radial-gradient(ellipse 70% 55% at 100% 0%, rgba(184, 145, 86, 0.2), transparent 70%),
+      radial-gradient(ellipse 60% 50% at 0% 100%, rgba(125, 170, 145, 0.16), transparent 70%),
+      linear-gradient(160deg, #1d5446 0%, #153d34 58%, #10302a 100%);
+    color: #f6f2e8;
   }
 
-  .planner-login__story h1 {
-    font-size: 2.35rem;
+  .admin-login-page .planner-login__panel::before {
+    border-color: rgba(233, 216, 184, 0.2);
   }
 
-  .planner-login__art {
-    height: 150px;
+  .admin-login-page .planner-login__brand-mark {
+    border-color: rgba(233, 216, 184, 0.4);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e9d8b8;
   }
 
-  .planner-login__invitation-title {
-    margin: 8px 0;
-    font-size: 1.15rem;
+  .admin-login-page .planner-login__eyebrow {
+    color: #c3d8c8;
   }
 
-  .planner-login__invitation-kicker,
-  .planner-login__invitation-detail {
-    font-size: 5px;
+  .admin-login-page .planner-login__panel-title {
+    color: #fffdf6;
+  }
+
+  .admin-login-page .planner-login__panel-title em {
+    color: #e2cfa4;
+  }
+
+  .admin-login-page .planner-login__intro {
+    color: rgba(240, 236, 224, 0.82);
+  }
+
+  .admin-login-page .planner-login__panel-foot {
+    color: rgba(240, 236, 224, 0.72);
+  }
+
+  .planner-login__panel-mark {
+    position: absolute;
+    z-index: -1;
+    width: 440px;
+    height: 440px;
+    inset-block-end: -120px;
+    inset-inline-end: -110px;
+    color: rgba(233, 216, 184, 0.08);
+    fill: none;
+    stroke: currentColor;
+    stroke-linejoin: round;
+    stroke-width: 0.35;
+  }
+}
+
+/* Customer panel: warm linen with the invitation still life. */
+@media (min-width: 960px) {
+  .customer-login-page .planner-login__panel {
+    background:
+      radial-gradient(ellipse 75% 55% at 15% 0%, rgba(255, 250, 238, 0.85), transparent 70%),
+      radial-gradient(ellipse 65% 50% at 100% 100%, rgba(180, 203, 188, 0.5), transparent 70%),
+      #ece3d1;
+    color: var(--login-ink);
+  }
+
+  .customer-login-page .planner-login__panel-copy {
+    margin-block: clamp(28px, 6vh, 64px) 0;
+  }
+
+  .customer-login-page .planner-login__panel-title {
+    font-size: clamp(2.8rem, 4vw, 4rem);
+  }
+
+  .customer-login-page .planner-login__panel-title em {
+    color: var(--login-emerald);
+  }
+
+  .customer-login-page .planner-login__panel-foot {
+    color: var(--login-muted);
+  }
+
+  .planner-login__occasions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 22px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .planner-login__occasions li {
+    padding: 6px 12px;
+    border: 1px solid rgba(184, 145, 86, 0.38);
+    border-radius: 999px;
+    background: rgba(255, 253, 248, 0.6);
+    color: #4d5b53;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    line-height: 18px;
+  }
+
+  .planner-login__art-stage {
+    display: grid;
+    min-height: 0;
+    flex: 1 1 auto;
+    place-items: end center;
+    padding-block: 12px;
+  }
+}
+
+/* The still life is decorative and drawn in physical coordinates on purpose: it is a picture,
+   not reading order, so it does not mirror in Arabic. */
+.planner-login__art {
+  position: relative;
+  width: min(100%, 520px);
+  max-height: 100%;
+  aspect-ratio: 560 / 390;
+  isolation: isolate;
+}
+
+.planner-login__arch {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.planner-login__arch-fill {
+  fill: rgba(226, 216, 192, 0.55);
+}
+
+.planner-login__arch-line,
+.planner-login__arch-inner,
+.planner-login__botanical,
+.planner-login__botanical-leaf,
+.planner-login__balloon,
+.planner-login__balloon-line,
+.planner-login__cap {
+  fill: none;
+  stroke: rgba(93, 121, 101, 0.7);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
+}
+
+.planner-login__arch-inner {
+  stroke: rgba(184, 145, 86, 0.38);
+  stroke-width: 1;
+}
+
+.planner-login__botanical-leaf {
+  fill: rgba(132, 156, 132, 0.2);
+  stroke-width: 1.1;
+}
+
+.planner-login__balloon,
+.planner-login__balloon-line,
+.planner-login__cap {
+  stroke: rgba(184, 145, 86, 0.75);
+}
+
+.planner-login__art-glow {
+  position: absolute;
+  z-index: -1;
+  inset: 31% 20% 2%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(184, 145, 86, 0.22), transparent 68%);
+  filter: blur(14px);
+}
+
+.planner-login__art-card {
+  position: absolute;
+  top: 13%;
+  left: 30%;
+  width: 42%;
+  height: 63%;
+  border: 1px solid rgba(184, 145, 86, 0.4);
+  border-radius: 5px;
+  background: #f8f3e9;
+  box-shadow: 0 16px 30px rgba(78, 68, 48, 0.1);
+}
+
+.planner-login__art-card--back {
+  z-index: 1;
+  transform: translate(-6%, 3%) rotate(-12deg);
+}
+
+.planner-login__art-card--middle {
+  z-index: 2;
+  background: #e9efe8;
+  transform: translate(6%, 2%) rotate(10deg);
+}
+
+.planner-login__envelope {
+  position: absolute;
+  z-index: 3;
+  top: 51%;
+  bottom: 8%;
+  left: 13%;
+  width: 77%;
+  overflow: hidden;
+  border: 1px solid rgba(184, 145, 86, 0.45);
+  border-radius: 9px;
+  background: linear-gradient(145deg, #e4d4b9, #f3e8d5 48%, #ddc9a7);
+  box-shadow: 0 24px 36px rgba(68, 61, 47, 0.15);
+  transform: rotate(-1.5deg);
+}
+
+.planner-login__envelope-fold {
+  position: absolute;
+  top: -41%;
+  width: 100%;
+  height: 83%;
+  background: linear-gradient(155deg, #f5ead7, #e7d6b8);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.planner-login__invitation {
+  position: absolute;
+  z-index: 4;
+  top: 8%;
+  left: 34%;
+  display: flex;
+  width: 39%;
+  height: 69%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6% 4%;
+  border: 1px solid rgba(184, 145, 86, 0.5);
+  border-radius: 5px;
+  background:
+    linear-gradient(rgba(255, 253, 248, 0.97), rgba(255, 253, 248, 0.97)),
+    repeating-linear-gradient(45deg, transparent 0 8px, rgba(184, 145, 86, 0.1) 8px 9px);
+  box-shadow: 0 20px 40px rgba(52, 55, 46, 0.18);
+  text-align: center;
+  transform: rotate(-1.5deg);
+}
+
+.planner-login__invitation-rule {
+  width: 31px;
+  height: 1px;
+  margin-bottom: 10px;
+  background: var(--login-gold);
+}
+
+.planner-login__invitation-kicker,
+.planner-login__invitation-detail {
+  color: #6f7464;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+:lang(ar) .planner-login__invitation-kicker,
+:lang(ar) .planner-login__invitation-detail {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.planner-login__invitation-title {
+  margin: 10px 0;
+  color: var(--login-emerald);
+  font-family: var(--login-font-display);
+  font-size: clamp(1.4rem, 2.1vw, 1.95rem);
+  font-style: italic;
+  line-height: 1.05;
+}
+
+.planner-login__invitation-title > span {
+  display: block;
+}
+
+:lang(ar) .planner-login__invitation-title {
+  font-family: var(--login-font-ar);
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.planner-login__invitation-flower {
+  width: 17px;
+  height: 17px;
+  margin-top: 8px;
+  color: var(--login-gold);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.3;
+}
+
+.planner-login__wax-seal {
+  position: absolute;
+  z-index: 5;
+  bottom: 19%;
+  left: 52%;
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid rgba(255, 253, 248, 0.62);
+  border-radius: 50%;
+  background: #255b4e;
+  box-shadow: 0 5px 12px rgba(35, 57, 48, 0.22);
+  color: #f5e7cf;
+  font-family: var(--login-font-display);
+  font-size: 19px;
+  font-style: italic;
+}
+
+/* ---------- Motion: calm, once, and only for people who have not asked for less ---------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .planner-login__panel {
+    animation: login-panel-in 700ms var(--login-ease-out) both;
   }
 
   .planner-login__card {
-    padding-right: 18px;
-    padding-left: 18px;
+    animation: login-rise 520ms var(--login-ease-out) 80ms both;
+  }
+
+  .planner-login__invitation {
+    animation: login-settle 900ms var(--login-ease-out) 200ms both;
   }
 }
 
-@media (max-height: 720px) and (min-width: 901px) {
-  .planner-login {
-    align-items: start;
-  }
+@keyframes login-panel-in {
+  from { opacity: 0; transform: scale(0.985); }
+}
 
-  .planner-login__layout {
-    margin-top: 12px;
-    margin-bottom: 12px;
-  }
+@keyframes login-rise {
+  from { opacity: 0; transform: translateY(10px); }
+}
 
-  .planner-login__story-copy {
-    margin-top: 26px;
-  }
-
-  .planner-login__story h1 {
-    font-size: clamp(2.7rem, 4.4vw, 4rem);
-  }
-
-  .planner-login__art {
-    height: 235px;
-  }
+@keyframes login-settle {
+  from { opacity: 0; transform: translateY(14px) rotate(-4deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .planner-login-page *,
-  .planner-login-page *::before,
-  .planner-login-page *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .planner-login__spinner {
+    animation: login-breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .planner-login__submit,
+  .planner-login__submit-arrow {
+    transition: background-color 160ms ease;
+  }
+
+  .planner-login__submit:active:not(:disabled) {
+    transform: none;
   }
 }
 
-/* Forgot password link and in-page reset panel */
-.planner-login__forgot,
-.planner-login__link-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 0 8px;
-  border: 0;
-  background: none;
-  color: var(--login-emerald);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
+@keyframes login-breathe {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
 }
 
-.planner-login__forgot {
-  justify-self: start;
-  margin: -8px 0 -6px;
-  box-sizing: border-box;
-  height: 44px;
-  padding-inline: 0;
+@media (forced-colors: active) {
+  .planner-login__lang[data-active="en"] span[data-lang="en"],
+  .planner-login__lang[data-active="ar"] span[data-lang="ar"] {
+    outline: 2px solid CanvasText;
+  }
 }
-
-.planner-login__forgot:focus-visible,
-.planner-login__link-button:focus-visible {
-  outline: 2px solid var(--login-emerald);
-  outline-offset: 2px;
-  border-radius: 6px;
-}
-
-.planner-login__reset[hidden] { display: none; }
-
-.planner-login__reset h3 {
-  margin: 28px 0 8px;
-  color: var(--login-ink);
-  font-size: 1.25rem;
-  line-height: 1.3;
-}
-
-.planner-login__reset p { margin: 0; color: var(--login-muted); font-size: 14px; line-height: 1.6; }
-.planner-login__reset .planner-login__reset-form { margin-top: 20px; }
-.planner-login__reset .planner-login__reset-status { margin-top: 12px; color: var(--login-emerald-deep); font-size: 13px; }
-.planner-login__reset .planner-login__reset-status[data-tone="error"] { color: #8a4b3d; }
-.planner-login__reset-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 6px; }
-.planner-login__reset-links .planner-login__link-button:last-child { color: #69766e; font-weight: 600; font-size: 12px; }
-.planner-login__form[hidden], .planner-login__status[hidden] { display: none; }
-.planner-login__reset-form .planner-login__submit:disabled:not([aria-busy="true"]) { cursor: not-allowed; }
-.planner-login__reset-status:focus { outline: none; }

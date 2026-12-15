@@ -1,26 +1,51 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f4efe5" />
+    <meta name="color-scheme" content="light" />
     <script src="./invitation-early-route.js?v=20261017-prepaint-route-1"></script>
-    <title>Administrator Sign-in · QD Events</title>
+    <script src="./login-lang-early.js?v=20261215-login-redesign-1"></script>
+    <title>Administrator sign in · QD Events</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Manrope:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./dashboard.css" />
-    <link rel="stylesheet" href="./dashboard-login.css?v=20261214-forgot-password-2" />
-    <link rel="stylesheet" href="./admin-login.css?v=20261029-2" />
-  <link rel="stylesheet" href="./skeleton.css?v=1"></head>
-  <body class="dashboard-body planner-login-page admin-login-page">
+    <link rel="stylesheet" href="./dashboard-login.css?v=20261215-login-redesign-1" />
+    <link rel="stylesheet" href="./skeleton.css?v=1" />
+  </head>
+  <body class="planner-login-page admin-login-page">
     <main class="planner-login">
-      <div class="planner-login__layout">
-        <section class="planner-login__story" aria-labelledby="celebrationTitle">
-          <a class="planner-login__brand" href="./" aria-label="QD Events home">
+      <aside class="planner-login__panel" aria-labelledby="panelTitle">
+        <a class="planner-login__brand" href="./" aria-label="QD Events home" data-i18n-aria="brandHome">
+          <span class="planner-login__brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" focusable="false">
+              <path d="M20 3.5 23.9 15l11.8-3.4-7.1 10 8.4 8.8-12.1-1.7L20 40l-4.9-11.3L3 30.4l8.4-8.8-7.1-10L16.1 15 20 3.5Z" />
+              <circle cx="20" cy="21" r="4.1" />
+            </svg>
+          </span>
+          <span>QD Events</span>
+        </a>
+
+        <div class="planner-login__panel-copy">
+          <p class="planner-login__eyebrow"><span class="planner-login__eyebrow-dot" aria-hidden="true"></span><span data-i18n="storyEyebrow">QD Events workspace</span></p>
+          <p class="planner-login__panel-title" id="panelTitle"><span data-i18n="storyTitleA">Your events.</span> <em data-i18n="storyTitleB">One clear view.</em></p>
+          <p class="planner-login__intro" data-i18n="storyIntro">Guests, seating, invitations and photo albums for every event you run, in one calm place.</p>
+        </div>
+
+        <p class="planner-login__panel-foot"><span class="planner-login__panel-rule" aria-hidden="true"></span><span data-i18n="storyFoot">Private workspace for the QD team</span></p>
+        <svg class="planner-login__panel-mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+          <path d="M20 3.5 23.9 15l11.8-3.4-7.1 10 8.4 8.8-12.1-1.7L20 40l-4.9-11.3L3 30.4l8.4-8.8-7.1-10L16.1 15 20 3.5Z" />
+          <circle cx="20" cy="21" r="4.1" />
+        </svg>
+      </aside>
+
+      <section class="planner-login__form-side" aria-labelledby="loginTitle">
+        <div class="planner-login__topbar">
+          <a class="planner-login__brand planner-login__brand--compact" href="./" aria-label="QD Events home" data-i18n-aria="brandHome">
             <span class="planner-login__brand-mark" aria-hidden="true">
               <svg viewBox="0 0 40 40" focusable="false">
                 <path d="M20 3.5 23.9 15l11.8-3.4-7.1 10 8.4 8.8-12.1-1.7L20 40l-4.9-11.3L3 30.4l8.4-8.8-7.1-10L16.1 15 20 3.5Z" />
@@ -29,117 +54,133 @@
             </span>
             <span>QD Events</span>
           </a>
+          <button class="planner-login__lang" id="langToggle" type="button" data-active="en" lang="ar" aria-label="عرض الصفحة بالعربية" data-i18n-aria="langToggle">
+            <span data-lang="en" lang="en">EN</span><span data-lang="ar" lang="ar">ع</span>
+          </button>
+        </div>
 
-          <div class="planner-login__story-copy">
-            <p class="planner-login__eyebrow"><span class="admin-login__eyebrow-dot" aria-hidden="true"></span> QD Events workspace</p>
-            <h1 id="celebrationTitle">Your events.<br /><em>One clear view.</em></h1>
+        <div class="planner-login__card" id="loginCard">
+          <div class="planner-login__card-heading">
+            <p class="planner-login__card-eyebrow" id="loginEyebrow" data-i18n="cardEyebrow">Administrator access</p>
+            <h1 id="loginTitle" data-i18n="title">Welcome back.</h1>
+            <p class="planner-login__lede" id="loginDescription" data-i18n="description">Sign in to manage your events and customer accounts.</p>
           </div>
 
-        </section>
-
-        <section class="planner-login__form-side" aria-labelledby="loginTitle">
-          <div class="planner-login__card">
-            <div class="planner-login__card-heading">
-              <p class="planner-login__card-eyebrow" id="loginEyebrow">Administrator access</p>
-              <h2 id="loginTitle">Welcome back.</h2>
-              <p id="loginDescription">Sign in to manage your events and customer accounts.</p>
+          <form class="planner-login__form" id="loginForm" novalidate>
+            <div class="planner-login__field">
+              <label class="planner-login__label" for="loginEmail" data-i18n="emailLabel">Email</label>
+              <input
+                class="planner-login__input"
+                id="loginEmail"
+                name="email"
+                type="email"
+                inputmode="email"
+                autocomplete="username"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="next"
+                dir="ltr"
+                placeholder="name@example.com"
+                data-i18n-placeholder="emailPlaceholder"
+                aria-describedby="loginEmailError"
+                required
+              />
+              <p class="planner-login__field-error" id="loginEmailError"></p>
             </div>
 
-            <form class="planner-login__form" id="loginForm">
-              <label class="planner-login__field" for="loginEmail">
-                <span>Email</span>
+            <div class="planner-login__field">
+              <label class="planner-login__label" for="loginPassword" data-i18n="passwordLabel">Password</label>
+              <div class="planner-login__password-wrap">
                 <input
-                  id="loginEmail"
-                  name="email"
-                  type="email"
-                  inputmode="email"
-                  autocomplete="username"
-                  placeholder="you@example.com"
+                  class="planner-login__input"
+                  id="loginPassword"
+                  name="password"
+                  type="password"
+                  autocomplete="current-password"
+                  enterkeyhint="go"
+                  dir="ltr"
+                  aria-describedby="loginPasswordError capsLockHint"
                   required
                 />
-              </label>
+                <button
+                  class="planner-login__password-toggle"
+                  type="button"
+                  data-password-toggle
+                  aria-controls="loginPassword"
+                  aria-label="Show password"
+                  aria-pressed="false"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-show>
+                    <path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6Z" />
+                    <circle cx="12" cy="12" r="2.7" />
+                  </svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-hide hidden>
+                    <path d="m3 3 18 18M10.6 6.2A10.5 10.5 0 0 1 12 6c6.2 0 9.5 6 9.5 6a15 15 0 0 1-3.1 3.7M6.2 6.3C3.8 8 2.5 12 2.5 12s3.3 6 9.5 6c1.1 0 2.1-.2 3-.5" />
+                  </svg>
+                </button>
+              </div>
+              <p class="planner-login__field-error" id="loginPasswordError"></p>
+              <div class="planner-login__assist">
+                <p class="planner-login__caps" id="capsLockHint" aria-live="polite"></p>
+                <button
+                  class="planner-login__forgot"
+                  type="button"
+                  id="forgotPasswordLink"
+                  aria-controls="resetPanel"
+                  aria-expanded="false"
+                  data-i18n-reset="link"
+                >Forgot password?</button>
+              </div>
+            </div>
 
-              <label class="planner-login__field" for="loginPassword">
-                <span>Password</span>
-                <span class="planner-login__password-wrap">
-                  <input
-                    id="loginPassword"
-                    name="password"
-                    type="password"
-                    autocomplete="current-password"
-                    placeholder="Enter your password"
-                    required
-                  />
-                  <button
-                    class="planner-login__password-toggle"
-                    type="button"
-                    data-password-toggle
-                    aria-label="Show password"
-                    aria-pressed="false"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-show>
-                      <path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6Z" />
-                      <circle cx="12" cy="12" r="2.7" />
-                    </svg>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-hide hidden>
-                      <path d="m3 3 18 18M10.6 6.2A10.5 10.5 0 0 1 12 6c6.2 0 9.5 6 9.5 6a15 15 0 0 1-3.1 3.7M6.2 6.3C3.8 8 2.5 12 2.5 12s3.3 6 9.5 6c1.1 0 2.1-.2 3-.5" />
-                    </svg>
-                  </button>
-                </span>
-              </label>
-
-              <button
-                class="planner-login__forgot"
-                type="button"
-                id="forgotPasswordLink"
-                aria-controls="resetPanel"
-                aria-expanded="false"
-              >Forgot password?</button>
-
-              <button class="planner-login__submit" type="submit" id="loginSubmitButton">
-                <span id="loginSubmitLabel">Sign in</span>
+            <button class="planner-login__submit" type="submit" id="loginSubmitButton">
+              <span id="loginSubmitLabel" data-i18n="submit">Sign in</span>
+              <span class="planner-login__submit-icon" aria-hidden="true">
                 <svg class="planner-login__spinner" viewBox="0 0 24 24" aria-hidden="true" focusable="false" hidden>
                   <circle cx="12" cy="12" r="9" />
                 </svg>
                 <svg class="planner-login__submit-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M5 12h14m-6-6 6 6-6 6" />
                 </svg>
+              </span>
+            </button>
+          </form>
+
+          <section class="planner-login__reset" id="resetPanel" aria-labelledby="resetTitle" hidden>
+            <h2 id="resetTitle" data-i18n-reset="title">Reset your password</h2>
+            <p id="resetDescription" data-i18n-reset="description">Enter your email and we will send you a link to choose a new password.</p>
+            <form class="planner-login__reset-form" id="resetForm" novalidate>
+              <div class="planner-login__field">
+                <label class="planner-login__label" for="resetEmail" id="resetEmailLabel" data-i18n-reset="emailLabel">Email</label>
+                <input class="planner-login__input" id="resetEmail" name="resetEmail" dir="ltr" type="email" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="name@example.com" data-i18n-placeholder="emailPlaceholder" aria-describedby="resetStatus" required />
+              </div>
+              <button class="planner-login__submit" type="submit" id="resetSendButton">
+                <span id="resetSendLabel" data-i18n-reset="send">Send reset link</span>
               </button>
             </form>
-
-            <section class="planner-login__reset" id="resetPanel" aria-labelledby="resetTitle" hidden>
-              <h3 id="resetTitle">Reset your password</h3>
-              <p id="resetDescription">Enter your email and we will send you a link to choose a new password.</p>
-              <form class="planner-login__form planner-login__reset-form" id="resetForm" novalidate>
-                <label class="planner-login__field" for="resetEmail">
-                  <span id="resetEmailLabel">Email</span>
-                  <input id="resetEmail" name="resetEmail" dir="ltr" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" required />
-                </label>
-                <button class="planner-login__submit" type="submit" id="resetSendButton">
-                  <span id="resetSendLabel">Send reset link</span>
-                </button>
-              </form>
-              <p class="planner-login__status planner-login__reset-status" id="resetStatus" tabindex="-1" role="status" aria-live="polite" aria-atomic="true"></p>
-              <div class="planner-login__reset-links">
-                <button class="planner-login__link-button" type="button" id="resetBackButton">Back to sign in</button>
-                <a class="planner-login__link-button" id="resetSupportLink" data-reset-support href="https://wa.me/971504611123" target="_blank" rel="noopener noreferrer">Still stuck? Message us</a>
-              </div>
-            </section>
-
-            <p class="planner-login__status" id="authStatus" role="status" aria-live="polite" aria-atomic="true"></p>
-            <div class="planner-login__card-footer">
-              <svg class="planner-login__footer-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M12 2.5c2.3 3.6 4.1 5.4 9.5 9.5-5.4 4.1-7.2 5.9-9.5 9.5-2.3-3.6-4.1-5.4-9.5-9.5 5.4-4.1 7.2-5.9 9.5-9.5Z" />
-                <circle cx="12" cy="12" r="1.6" />
-              </svg>
-              <span>Your event workspace, all in one place.</span>
+            <p class="planner-login__status planner-login__reset-status" id="resetStatus" tabindex="-1" role="status" aria-live="polite" aria-atomic="true"></p>
+            <div class="planner-login__reset-links">
+              <button class="planner-login__link-button planner-login__back" type="button" id="resetBackButton" data-i18n-reset="back">Back to sign in</button>
+              <a class="planner-login__link-button planner-login__support" id="resetSupportLink" data-reset-support data-i18n-reset="stuck" href="https://wa.me/971504611123" target="_blank" rel="noopener noreferrer">Still stuck? Message us</a>
             </div>
+          </section>
+
+          <p class="planner-login__status" id="authStatus" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div class="planner-login__card-footer">
+            <svg class="planner-login__footer-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 2.5c2.3 3.6 4.1 5.4 9.5 9.5-5.4 4.1-7.2 5.9-9.5 9.5-2.3-3.6-4.1-5.4-9.5-9.5 5.4-4.1 7.2-5.9 9.5-9.5Z" />
+              <circle cx="12" cy="12" r="1.6" />
+            </svg>
+            <span data-i18n="footer">Your event workspace, all in one place.</span>
           </div>
-          <p class="planner-login__form-note"><a href="./customer-login.html">Customer sign-in</a></p>
-        </section>
-      </div>
+        </div>
+        <p class="planner-login__form-note"><span data-i18n="switchPrompt">Planning your own celebration?</span> <a href="./customer-login.html" data-i18n="switchLink">Customer sign in</a></p>
+      </section>
     </main>
 
-    <script type="module" src="./dashboard-login.js?v=20261214-forgot-password-2"></script>
-  <script type="module" src="./action-feedback.js"></script></body>
+    <script type="module" src="./login-i18n.js?v=20261215-login-redesign-1"></script>
+    <script type="module" src="./dashboard-login.js?v=20261215-login-redesign-1"></script>
+    <script type="module" src="./action-feedback.js"></script>
+  </body>
 </html>

@@ -235,6 +235,33 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopicArn]
+  # The API function logs here (LoggingConfig below) rather than to the group Lambda would make on first run, so the stack
+  # owns it and the metric filter can be created with it. Error lines carry ids and error names, never addresses or tokens.
+  ApiFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 90
+  # Album code mail (reset link, lockout and owner-added alerts) that SES refused or never answered: a missing ses:SendEmail,
+  # SES still in the sandbox, or an unverified identity all show up here, while the API keeps answering 202.
+  AlbumLockMailFailedMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApiFunctionLogs
+      FilterPattern: '"albumLockMailFailed"'
+      MetricTransformations: [{ MetricNamespace: !Sub 'PhotoBucket/${Stage}', MetricName: AlbumLockMailFailed, MetricValue: '1', DefaultValue: 0 }]
+  AlbumLockMailFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An album code email (reset link or owner alert) could not be sent. Check SES sending, sandbox and the ses:SendEmail permission. See backend/README.md, Forgotten code.
+      Namespace: !Sub 'PhotoBucket/${Stage}'
+      MetricName: AlbumLockMailFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopicArn]
   Api:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -259,6 +286,7 @@ Resources:
       Architectures: [arm64]
       MemorySize: 512 # commit reads headers only; photo bytes never enter this function
       Timeout: 29
+      LoggingConfig: { LogGroup: !Ref ApiFunctionLogs }
       Environment:
         Variables:
           TABLE_NAME: !Ref Table

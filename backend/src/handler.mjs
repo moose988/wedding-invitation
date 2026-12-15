@@ -34,15 +34,15 @@ const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DEL
 // an admin can always bring every deleted photo back, and it answers with counts only.
 const LOCKED_ROUTE = /^\/(?:photos|deleted)(?:\/|$)/, RESTORE_ALL = '/deleted/restore-all', RESTORE_ALL_MS = 20 * 1000; // the API times out at 29 s
 // Forgotten album code. A link lasts 30 minutes: long enough to find the email on another device, short enough that a
-// mailbox read later (shared device, forwarded mail) rarely holds a live one. At most 3 links an hour per bucket. A request
-// always takes at least floorMs, so how long it took says nothing about whether a mail went out. Alerts: one per kind per
+// mailbox read later (shared device, forwarded mail) rarely holds a live one. At most 3 links an hour per bucket. No time
+// padding: only listed owners reach these routes, and they already see `locked` in the view. Alerts: one per kind per
 // bucket an hour. The reset notice shows for 30 days.
-const RESET = Object.freeze({ linkMs: 30 * 60 * 1000, sendsPerHour: 3, hourMs: 60 * 60 * 1000, floorMs: 1500, noticeMs: 30 * 24 * 3600 * 1000, alertMs: 60 * 60 * 1000 });
+const RESET = Object.freeze({ linkMs: 30 * 60 * 1000, sendsPerHour: 3, hourMs: 60 * 60 * 1000, noticeMs: 30 * 24 * 3600 * 1000, alertMs: 60 * 60 * 1000 });
 const RESET_TOKEN = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
 // Only a hash is stored, domain separated and bound to the bucket, so a stored hash copied to another bucket is useless.
 const resetHash = (bucketId, token) => createHash('sha256').update(`album-reset-v1:${bucketId}:${token}`).digest('hex');
 
-export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000, sendMail = null, forgotCode = {}, sleep = ms => new Promise(r => setTimeout(r, ms)), monotonic = () => performance.now() }) {
+export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000, sendMail = null, forgotCode = {} }) {
   // Email reset and owner alerts are off unless switched on AND a mailer and a plain https link base are configured. Off
   // fails closed: the reset routes answer 503 RESET_DISABLED and no alert is sent.
   const mailOn = Boolean(forgotCode.enabled) && typeof sendMail === 'function' && validLinkBase(forgotCode.linkBase);
@@ -358,44 +358,40 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (!mailOn || !m.lock?.email) return;
     try {
       if (!await store.claimLockAlert(m.bucketId, kind, now(), RESET.alertMs)) return;
-      await sendMail({ to: m.lock.email, ...(kind === 'lockout' ? lockoutEmail({ eventName: m.name, count }) : ownerAddedEmail({ eventName: m.name })) });
+      await sendMail({ to: m.lock.email, ...(kind === 'lockout' ? lockoutEmail({ count }) : ownerAddedEmail()) });
     } catch (error) { console.error(JSON.stringify({ albumLockMailFailed: true, kind, bucketId: m.bucketId, error: error?.name || 'Error' })); }
   }
   async function requestReset(meta) {
-    const bid = meta.bucketId, started = monotonic();
-    try {
-      // Made whether or not a mail goes out, so the work is the same either way.
-      const token = randomBytes(32).toString('base64url'), tokenHash = resetHash(bid, token);
-      let m = meta;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (!m || m.status === 'deleting') throw noBucket();
-        const lock = m.lock;
-        if (!lock) return { sentTo: null, expiresInMinutes: RESET.linkMs / 60000 };
-        const t = now(), sends = (lock.reset?.sends || []).filter(x => x > t - RESET.hourMs).sort((x, y) => x - y);
-        if (sends.length >= RESET.sendsPerHour) {
-          const seconds = Math.max(1, Math.ceil((sends[0] + RESET.hourMs - t) / 1000));
-          throw Object.assign(new HttpError(429, 'A reset link was sent several times in the last hour. Check your email, or try again later.', 'RESET_RATE_LIMITED', String(seconds)), { extra: { retryAfter: seconds } });
-        }
-        const reset = { tokenHash, expiresAt: t + RESET.linkMs, sentAt: t, v: lock.version, sends: [...sends, t], rev: (lock.reset?.rev || 0) + 1 };
-        try { await store.requestLockReset(bid, { version: lock.version, prevRev: lock.reset?.rev, reset }); }
-        catch (error) {
-          if (!error.conflict) throw error;
-          m = await store.getMeta(bid, { consistent: true });
-          if (m?.lock?.reset?.tokenHash !== tokenHash) continue; // someone else's write: count again. Ours landed: go on.
-        }
-        const to = m.lock.email;
-        try { await sendMail({ to, ...resetEmail({ link: resetLink(forgotCode.linkBase, bid, token), eventName: m.name }) }); }
-        catch (error) {
-          console.error(JSON.stringify({ albumLockMailFailed: true, kind: 'reset', bucketId: bid, error: error?.name || 'Error' }));
-          await store.dropLockResetToken(bid, tokenHash);
-        }
-        return { sentTo: maskEmail(to), expiresInMinutes: RESET.linkMs / 60000 };
+    const bid = meta.bucketId;
+    const token = randomBytes(32).toString('base64url'), tokenHash = resetHash(bid, token);
+    let m = meta;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!m || m.status === 'deleting') throw noBucket();
+      const lock = m.lock;
+      if (!lock) return { sentTo: null, expiresInMinutes: RESET.linkMs / 60000 }; // same shape as a sent link
+      const t = now(), sends = (lock.reset?.sends || []).filter(x => x > t - RESET.hourMs).sort((x, y) => x - y);
+      if (sends.length >= RESET.sendsPerHour) {
+        const seconds = Math.max(1, Math.ceil((sends[0] + RESET.hourMs - t) / 1000));
+        throw Object.assign(new HttpError(429, 'A reset link was sent several times in the last hour. Check your email, or try again later.', 'RESET_RATE_LIMITED', String(seconds)), { extra: { retryAfter: seconds } });
       }
-      throw Object.assign(new Error('reset request retries exhausted'), { busy: true });
-    } finally {
-      const left = RESET.floorMs - (monotonic() - started);
-      if (left > 0) await sleep(left);
+      // The link this one replaces, if it still works: put back if our mail fails, so a failed send never kills it.
+      const old = lock.reset, previous = old?.tokenHash && old.v === lock.version && old.expiresAt > t ? { tokenHash: old.tokenHash, expiresAt: old.expiresAt } : null;
+      const reset = { tokenHash, expiresAt: t + RESET.linkMs, sentAt: t, v: lock.version, sends: [...sends, t], rev: (old?.rev || 0) + 1 };
+      try { await store.requestLockReset(bid, { version: lock.version, prevRev: old?.rev, reset }); }
+      catch (error) {
+        if (!error.conflict) throw error;
+        m = await store.getMeta(bid, { consistent: true });
+        if (m?.lock?.reset?.tokenHash !== tokenHash) continue; // someone else's write: count again. Ours landed: go on.
+      }
+      const to = m.lock.email;
+      try { await sendMail({ to, ...resetEmail({ link: resetLink(forgotCode.linkBase, bid, token) }) }); }
+      catch (error) {
+        console.error(JSON.stringify({ albumLockMailFailed: true, kind: 'reset', bucketId: bid, error: error?.name || 'Error' }));
+        await store.dropLockResetToken(bid, tokenHash, previous); // only if ours is still the stored link
+      }
+      return { sentTo: maskEmail(to), expiresInMinutes: RESET.linkMs / 60000 };
     }
+    throw Object.assign(new Error('reset request retries exhausted'), { busy: true });
   }
   async function confirmReset(a, meta, body) {
     const bid = meta.bucketId;

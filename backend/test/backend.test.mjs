@@ -1240,7 +1240,7 @@ test('alarms and access logs exist, and every alarm notifies the required topic'
   const doc = template('template.yaml'), t = doc.Resources;
   assert.equal(doc.Parameters.AlarmTopicArn.Default, undefined, 'required'); assert.ok(doc.Parameters.AlarmTopicArn.AllowedPattern);
   const alarms = Object.entries(t).filter(([, r]) => r.Type === 'AWS::CloudWatch::Alarm');
-  assert.deepEqual(alarms.map(([n]) => n).sort(), ['Api429Alarm', 'Api5xxAlarm', 'ApiFunctionThrottleAlarm', 'BackupDlqAlarm', 'PhotoPurgeVolumeAlarm']);
+  assert.deepEqual(alarms.map(([n]) => n).sort(), ['AlbumLockMailFailedAlarm', 'Api429Alarm', 'Api5xxAlarm', 'ApiFunctionThrottleAlarm', 'BackupDlqAlarm', 'PhotoPurgeVolumeAlarm']);
   for (const [name, alarm] of alarms) assert.ok(JSON.stringify(alarm.Properties.AlarmActions).includes('AlarmTopicArn'), name);
   const format = t.Api.Properties.AccessLogSettings.Format;
   assert.ok(format.includes('$context.status') && format.includes('$context.requestId'));

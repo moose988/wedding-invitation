@@ -9,7 +9,7 @@ import { runSupportReset } from '../scripts/album-lock-support-reset.mjs';
 import { ADMIN, CUSTOMER, harness } from './helpers.mjs';
 
 const EMAIL = 'Owner.Name@Example.COM', email = EMAIL.toLowerCase(), MIN = 60 * 1000, DAY = 24 * 60 * MIN, START = 1_800_000_000_000;
-const BASE = 'https://events.example.test/photo-bucket-reset.html';
+const BASE = 'https://events.example.test/photo-bucket-reset.html', FRESH_GAP = LOCK.freshMs + 1;
 const users = { 'customer-token': { uid: CUSTOMER, email: EMAIL }, 'admin-token': { uid: ADMIN, email: 'admin@qd.test' }, 'other-token': { uid: 'other-uid', email: 'other@example.com' }, 'plain-token': CUSTOMER, 'third-token': { uid: 'third-uid', email: 'third@example.com' }, 'fourth-token': { uid: 'fourth-uid', email: 'fourth@example.com' } };
 // No response may carry the hash, a stored or caller email in full, try state, the stored reset record, or any reset token.
 const SECRETS = ['scrypt', email, 'admin@qd.test', 'other@example.com', 'third@example.com', 'fourth@example.com', '"hash"', 'setBy', 'lockouts', '"lockedUntil"', '"reset"', 'tokenHash', 'sends', 'LOCKTRY', 'spent', '"events"', 'eventSeq', '"owners":{', 'LOCKCEILING', '"seen"'];
@@ -17,15 +17,16 @@ const SECRETS = ['scrypt', email, 'admin@qd.test', 'other@example.com', 'third@e
 const UIDS = [CUSTOMER, 'other-uid', 'third-uid', 'fourth-uid'];
 
 function resetHarness({ enabled = true, linkBase = BASE, owners } = {}) {
-  let now = START, mono = 0;
-  const mails = [], sleeps = [], tokens = [];
+  let now = START;
+  const mails = [], tokens = [];
   let failMail = false;
   const sendMail = async message => {
+    if (h.onSend) { const hook = h.onSend; h.onSend = null; await hook(message); }
     if (failMail) throw Object.assign(new Error('SES answered 500'), { name: 'MailError' });
     mails.push(message);
     const m = message.text.match(/#token=([A-Za-z0-9_-]+)/); if (m) tokens.push(m[1]);
   };
-  const h = harness({ clock: () => now, verifyOwner: async t => { if (!users[t]) throw new Error('bad'); return users[t]; }, handlerOptions: { sendMail, forgotCode: { enabled, linkBase }, sleep: async ms => { sleeps.push(ms); }, monotonic: () => mono } });
+  const h = harness({ clock: () => now, verifyOwner: async t => { if (!users[t]) throw new Error('bad'); return users[t]; }, handlerOptions: { sendMail, forgotCode: { enabled, linkBase } } });
   const raw = h.call;
   h.call = async (method, path, { unlock, ...rest } = {}) => {
     const r = await raw(method, path, { ...rest, headers: { ...rest.headers, ...(unlock ? { 'x-album-unlock': unlock } : {}) } });
@@ -33,9 +34,9 @@ function resetHarness({ enabled = true, linkBase = BASE, owners } = {}) {
     for (const s of [...SECRETS, ...tokens, ...(path.includes('/lock') ? UIDS : [])]) assert.ok(!text.toLowerCase().includes(s.toLowerCase()), `${method} ${path} leaked ${s}: ${text}`);
     return r;
   };
-  Object.assign(h, { mails, sleeps, tokens, owners });
+  Object.assign(h, { mails, tokens, owners });
   h.failMail = on => { failMail = on; };
-  h.tick = ms => { now += ms; }; h.now = () => now; h.spendMono = ms => { mono += ms; };
+  h.tick = ms => { now += ms; }; h.now = () => now;
   h.meta = id => h.dynamo.dump().find(i => i.pk === `BUCKET#${id}` && i.sk === 'META');
   h.lock = id => h.meta(id)?.lock;
   h.tries = (id, uid = CUSTOMER) => h.dynamo.dump().find(i => i.pk === `BUCKET#${id}` && i.sk === `LOCKTRY#${uid}`);
@@ -110,32 +111,16 @@ test('who may ask: listed owners only, admins never, strangers learn nothing; wi
   const a = await request(h, id, 'third-token'), b = await request(h, plain, 'third-token');
   assert.deepEqual([a.status, a.body], [b.status, b.body]);
   assert.equal(h.mails.length, 0);
-  // An owner of a bucket with no code: same status and keys, nothing sent, nothing stored, and the same padded time.
-  h.sleeps.length = 0;
+  // An owner of a bucket with no code: same status and keys, nothing sent, nothing stored. (No time padding: only listed
+  // owners get here, and they already see `locked` in the view.)
   const none = await request(h, plain);
   assert.deepEqual([none.status, Object.keys(none.body).sort()], [202, ['expiresInMinutes', 'sentTo']]);
   assert.equal(none.body.sentTo, null); assert.equal(h.mails.length, 0); assert.equal(h.meta(plain).lock, undefined);
   const sent = await request(h, id);
   assert.deepEqual([sent.status, Object.keys(sent.body).sort()], [202, ['expiresInMinutes', 'sentTo']]);
-  assert.equal(h.sleeps.length, 2, 'both answers are padded'); assert.equal(h.sleeps[0], h.sleeps[1], 'to the same floor');
   // An owner added after the code was set may ask too: the reset is how they get the code.
   await h.call('POST', `/b/${id}/owners`, { token: 'admin-token', body: { uid: 'third-uid' } });
   assert.equal((await request(h, id, 'third-token')).status, 202);
-});
-
-test('the request is padded to a fixed floor whatever happened, and work over the floor is not padded further', async () => {
-  const h = resetHarness(), { id } = await lockedBucket(h);
-  h.sleeps.length = 0;
-  await request(h, id);
-  assert.equal(h.sleeps.length, 1); assert.ok(h.sleeps[0] >= 1000, 'floor of at least a second');
-  const floor = h.sleeps[0];
-  // Simulate a slow mail send: the padding shrinks by the time already spent.
-  const slow = h.mails.push.bind(h.mails); h.mails.push = m => { h.spendMono(400); return slow(m); };
-  h.sleeps.length = 0; h.tick(MIN); await request(h, id);
-  assert.equal(h.sleeps[0], floor - 400);
-  h.mails.push = m => { h.spendMono(floor + 50); return slow(m); };
-  h.sleeps.length = 0; h.tick(MIN); await request(h, id);
-  assert.equal(h.sleeps.length, 0, 'nothing to pad');
 });
 
 test('at most 3 links an hour per bucket; the 4th answers 429 with retryAfter and sends nothing, even in parallel', async () => {
@@ -418,7 +403,7 @@ test('a lockout mails the owner at most once an hour per bucket, with no code, a
   assert.equal(h.mails.length, 1);
   const mail = h.mails[0];
   assert.equal(mail.to, email);
-  assert.ok(mail.text.includes('Sara and Omar'));
+  assert.ok(!mail.text.includes('Sara and Omar') && !mail.html.includes('Sara and Omar'), 'event names are typed by people: kept out of security mail');
   for (const s of ['2468', '0000', 'other-uid', 'other@example.com', 'scrypt', '#token=']) assert.ok(!mail.text.includes(s) && !mail.html.includes(s), s);
   await wrong(h, id, 5, 'third-token');
   assert.equal(h.mails.length, 1, 'a second lockout within the hour sends nothing');
@@ -466,18 +451,22 @@ test('nothing logged by the reset flow carries a token, an address or a code', a
 });
 
 // ---------- mail module ----------
-test('email bodies are bilingual plain sentences without dashes, and the event name is escaped in HTML', () => {
+test('email bodies are bilingual plain sentences without dashes, carry no event name, and escape the link', () => {
   const link = `${BASE}?bucket=b-1#token=abc`;
-  for (const m of [resetEmail({ link, eventName: '<b>Sara & Omar</b>' }), lockoutEmail({ eventName: '<b>Sara & Omar</b>', count: 2 }), ownerAddedEmail({ eventName: '<b>Sara & Omar</b>' })]) {
-    assert.ok(/[؀-ۿ]/.test(m.text) && /[A-Za-z]/.test(m.text), 'Arabic and English');
-    assert.ok(/[؀-ۿ]/.test(m.subject) && /[A-Za-z]/.test(m.subject));
-    assert.ok(!/[-‐-―]/.test(m.text.replaceAll(link, '')), `no dashes: ${m.text}`);
-    assert.ok(!/[-‐-―]/.test(m.subject));
-    assert.ok(m.html.includes('&lt;b&gt;Sara &amp; Omar&lt;/b&gt;') && !m.html.includes('<b>Sara'));
+  for (const m of [resetEmail({ link }), lockoutEmail({ count: 2 }), lockoutEmail({ count: 1 }), ownerAddedEmail()]) {
+    assert.ok(/[\u0600-\u06FF]/.test(m.text) && /[A-Za-z]/.test(m.text), 'Arabic and English');
+    assert.ok(/[\u0600-\u06FF]/.test(m.subject) && /[A-Za-z]/.test(m.subject));
+    assert.ok(!/[-\u2010-\u2015]/.test(m.text.replaceAll(link, '')), `no dashes: ${m.text}`);
+    assert.ok(!/[-\u2010-\u2015]/.test(m.subject));
     assert.ok(m.html.includes('dir="rtl"'));
+    assert.ok(!/\p{Cf}/u.test(m.text + m.html + m.subject), 'no format characters');
+    assert.equal((m.text.match(/https?:\/\//g) || []).length, m === undefined ? 0 : (m.text.includes(link) ? 2 : 0), 'the only URL is the reset link, once per language');
   }
-  assert.ok(resetEmail({ link, eventName: 'x' }).html.includes('href="https://events.example.test/photo-bucket-reset.html?bucket=b-1#token=abc"'));
-  assert.ok(!resetEmail({ link, eventName: 'a\r\nBcc: x@y' }).text.includes('\r\nBcc'), 'control characters are dropped');
+  // Whatever the event is called, nothing of it reaches the mail.
+  const tricky = resetEmail({ link, eventName: '\u202Eevil.example\u202C https://phish.example' });
+  assert.ok(!tricky.text.includes('phish') && !tricky.text.includes('evil') && !/\u202E/.test(tricky.text));
+  assert.ok(resetEmail({ link }).html.includes('href="https://events.example.test/photo-bucket-reset.html?bucket=b-1#token=abc"'));
+  assert.ok(resetEmail({ link: 'https://x.test/r.html?bucket=b-1#token="><script>' }).html.includes('&quot;&gt;&lt;script&gt;'), 'the link is escaped in HTML');
   assert.deepEqual([maskEmail('carol@gmail.com'), maskEmail('c@gmail.com'), maskEmail(null), maskEmail('nonsense')], ['c***@gmail.com', 'c***@gmail.com', null, null]);
   assert.equal(validLinkBase('https://events.qdsystems.ae/photo-bucket-reset.html'), true);
   for (const bad of ['http://events.qdsystems.ae/r.html', 'https://x/r.html?a=1', 'https://x/r.html#a', 'nonsense', '', undefined, 'https://user:pw@x/r.html']) assert.equal(validLinkBase(bad), false, String(bad));
@@ -547,6 +536,7 @@ test('support reset: a dry run by default, prints no secrets, and with --confirm
   const plain = (await h.createBucket({ owners: [CUSTOMER] })).body.id;
   assert.equal(await runSupportReset(['shared', plain, '--confirm'], { store: h.store, print, now: h.now }), 0);
   assert.match(out.join('\n'), /no album code/i); assert.equal(h.meta(plain).resetNotice, undefined);
+  assert.match(out.join('\n'), /cleared/i, 'with --confirm the counters are still cleared');
   for (const args of [[], ['shared'], ['shared', 'not-a-bucket'], ['Bad Stage', id], ['shared', id, '--force'], ['shared', `b-${'0'.repeat(32)}`, '--confirm']]) {
     out.length = 0;
     assert.notEqual(await runSupportReset(args, { store: h.store, print, now: h.now }), 0, JSON.stringify(args));
@@ -569,4 +559,143 @@ test('support reset refuses a code that changed between its read and its write',
 
 test('LOCK settings this flow relies on are unchanged', () => {
   assert.deepEqual([LOCK.maxTries, lockoutMs(0)], [5, 15 * MIN]);
+});
+
+// ---------- fix round 1 ----------
+test('H1: a co-owner fills the bucket ceiling, then the setter resets: every owner can use the new code at once', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER, 'other-uid', 'third-uid', 'fourth-uid']);
+  await wrong(h, id, 5, 'other-token'); h.tick(16 * MIN); await wrong(h, id, 5, 'other-token');
+  assert.equal(h.dynamo.dump().find(i => i.pk === `BUCKET#${id}` && i.sk === 'LOCKCEILING').spent.length, 10, 'ceiling full');
+  h.tick(FRESH_GAP);
+  assert.equal((await unlock(h, id, '2468', 'third-token')).body.code, 'ALBUM_LOCKED_OUT', 'a third owner who never tried is shut out too');
+  const token = await requested(h, id);
+  assert.equal((await confirm(h, id, token, '1357')).status, 200);
+  assert.equal(h.dynamo.dump().filter(i => i.pk === `BUCKET#${id}` && (i.sk === 'LOCKCEILING' || i.sk.startsWith('LOCKTRY#'))).length, 0, 'old guesses say nothing about the new code');
+  for (const t of ['other-token', 'third-token', 'fourth-token', 'customer-token']) { const r = await unlock(h, id, '1357', t); assert.equal(r.status, 200, `${t}: ${JSON.stringify(r.body)}`); }
+});
+
+test('H1: a co-owner resets with a forwarded link; the old setter, no longer exempt from the ceiling, can still unlock', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER, 'other-uid', 'third-uid']);
+  await wrong(h, id, 5, 'other-token'); await wrong(h, id, 5, 'third-token');
+  h.tick(FRESH_GAP);
+  const token = await requested(h, id); // mailed to the setter, who forwards it
+  assert.equal((await confirm(h, id, token, '1357', { token: 'other-token' })).status, 200);
+  assert.equal(h.lock(id).setBy, 'other-uid');
+  const r = await unlock(h, id, '1357', 'customer-token');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await unlock(h, id, '1357', 'third-token')).status, 200);
+});
+
+test('L1: a request whose mail fails keeps the previous, already mailed link working', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h), first = await requested(h, id);
+  h.tick(MIN); h.failMail(true);
+  await captureLogs(async () => assert.equal((await request(h, id)).status, 202));
+  h.failMail(false);
+  assert.equal((await preview(h, id, first)).status, 200, 'link 1 still works');
+  assert.equal(h.lock(id).reset.expiresAt, START + 30 * MIN, 'with its own expiry');
+  assert.deepEqual(h.lock(id).reset.sends, [START, START + MIN]);
+  assert.equal((await confirm(h, id, first, '1357')).status, 200);
+  // An expired or older-version link is never brought back by a failed send.
+  const h2 = resetHarness(), { id: b } = await lockedBucket(h2), old = await requested(h2, b);
+  assert.equal((await h2.call('POST', `/b/${b}/lock/change`, { token: 'customer-token', body: { code: '2468', newCode: '3579' } })).status, 200);
+  h2.failMail(true); await captureLogs(() => request(h2, b)); h2.failMail(false);
+  assert.equal((await preview(h2, b, old)).body.code, 'RESET_LINK_INVALID');
+  assert.equal(h2.lock(b).reset.tokenHash, undefined);
+  const h3 = resetHarness(), { id: c } = await lockedBucket(h3), stale = await requested(h3, c);
+  h3.tick(31 * MIN); h3.failMail(true); await captureLogs(() => request(h3, c)); h3.failMail(false);
+  assert.equal((await preview(h3, c, stale)).body.code, 'RESET_LINK_INVALID');
+  assert.equal(h3.lock(c).reset.tokenHash, undefined);
+});
+
+test('L3: support reset reports a half done run accurately, and a rerun with --confirm finishes it', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER, 'other-uid']);
+  await wrong(h, id, 3, 'other-token');
+  const out = [], print = l => out.push(l), clear = h.store.clearLockCounters;
+  h.store.clearLockCounters = async () => { throw Object.assign(new Error('x'), { name: 'ProvisionedThroughputExceededException' }); };
+  assert.equal(await runSupportReset(['shared', id, '--confirm'], { store: h.store, print, now: h.now }), 1);
+  const text = out.join('\n');
+  assert.match(text, /code was removed/i); assert.match(text, /counters were not cleared/i); assert.match(text, /again with --confirm/);
+  assert.ok(!/nothing (may have|was) changed/i.test(text));
+  assert.equal(h.lock(id), undefined); assert.ok(h.tries(id, 'other-uid'), 'counter still there');
+  h.store.clearLockCounters = clear; out.length = 0;
+  assert.equal(await runSupportReset(['shared', id, '--confirm'], { store: h.store, print, now: h.now }), 0);
+  assert.equal(h.tries(id, 'other-uid'), undefined);
+  // A failure before any write says so.
+  const { id: b } = await lockedBucket(h), real = h.store.supportResetLock; out.length = 0;
+  h.store.supportResetLock = async () => { throw Object.assign(new Error('x'), { name: 'AccessDeniedException' }); };
+  assert.equal(await runSupportReset(['shared', b, '--confirm'], { store: h.store, print, now: h.now }), 1);
+  assert.match(out.join('\n'), /Nothing was changed/); assert.ok(h.lock(b));
+  h.store.supportResetLock = real;
+});
+
+test('L5: a bucket that starts deleting between the reset\'s read and its write is not reset', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h), token = await requested(h, id);
+  const version = (await preview(h, id, token)).body.ownersVersion, before = h.lock(id).hash;
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && command.constructor.name === 'TransactWriteCommand' && JSON.stringify(command.input).includes('reset-by-email')) { once = false; await h.store.markDeleting(id, h.meta(id), { stamp: h.now() }); }
+    return send(command);
+  };
+  const r = await h.call('POST', `/b/${id}/lock/reset`, { token: 'customer-token', body: { token, newCode: '1357', ownersVersion: version } });
+  assert.deepEqual([r.status, r.body.code], [404, 'BUCKET_NOT_FOUND']);
+  assert.equal(h.lock(id).hash, before);
+});
+
+test('L5: acknowledging a notice that was replaced meanwhile leaves the newer notice showing', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h), token = await requested(h, id);
+  h.tick(MIN); await confirm(h, id, token, '1357', { token: 'other-token' });
+  const at = START + MIN, newer = START + 2 * MIN;
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && /SET #resetNotice\.#seen\.#u/.test(command.input?.UpdateExpression || '')) { once = false; const m = h.meta(id); h.dynamo.put({ ...m, resetNotice: { at: newer, by: 'support', seen: {} } }); }
+    return send(command);
+  };
+  const r = await h.call('POST', `/b/${id}/lock/notice/ack`, { token: 'customer-token', body: { at } });
+  assert.deepEqual(r.body, { resetNotice: { at: newer, by: 'support' } });
+  assert.deepEqual(h.meta(id).resetNotice.seen, {});
+});
+
+test('L5: a failed send never wipes a newer link that was mailed in the meantime', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h);
+  let newer;
+  h.onSend = async () => { h.failMail(false); h.tick(1); newer = await requested(h, id); h.failMail(true); };
+  h.failMail(true);
+  await captureLogs(() => request(h, id));
+  h.failMail(false);
+  assert.ok(newer);
+  assert.equal((await preview(h, id, newer)).status, 200, 'the newer link survives the older send\'s failure');
+});
+
+test('L5: a request whose write landed but answered an error sends once and counts once', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h);
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    const out = await send(command);
+    if (once && command.input?.UpdateExpression === 'SET #lock.#reset = :r') { once = false; throw Object.assign(new Error('lost'), { name: 'InternalServerError' }); }
+    return out;
+  };
+  const r = await request(h, id);
+  assert.equal(r.status, 202);
+  assert.equal(h.mails.length, 1);
+  assert.deepEqual(h.lock(id).reset.sends, [START], 'counted once');
+  assert.equal((await preview(h, id, h.tokens[0])).status, 200);
+});
+
+test('L2: every failed album lock mail raises an alarm on the shared alarm topic', async () => {
+  const { parse } = await import('yaml');
+  const { readFileSync } = await import('node:fs');
+  const tags = ['Ref', 'GetAtt', 'Sub', 'If', 'Equals', 'Not'].map(tag => [{ tag: `!${tag}`, resolve: v => v }, { tag: `!${tag}`, collection: 'seq', resolve: v => v }]).flat();
+  const t = parse(readFileSync(new URL('../template.yaml', import.meta.url), 'utf8'), { customTags: tags }).Resources;
+  const group = t.ApiFunction.Properties.LoggingConfig?.LogGroup;
+  assert.equal(group, 'ApiFunctionLogs', 'the API function logs to a group the stack owns');
+  assert.equal(t.ApiFunctionLogs.Type, 'AWS::Logs::LogGroup');
+  const filter = Object.values(t).find(r => r.Type === 'AWS::Logs::MetricFilter' && r.Properties.LogGroupName === 'ApiFunctionLogs');
+  assert.ok(filter, 'metric filter on the API log group');
+  assert.match(filter.Properties.FilterPattern, /albumLockMailFailed/);
+  const metric = filter.Properties.MetricTransformations[0];
+  const alarm = Object.values(t).find(r => r.Type === 'AWS::CloudWatch::Alarm' && r.Properties.MetricName === metric.MetricName);
+  assert.ok(alarm, 'alarm on that metric');
+  assert.equal(alarm.Properties.Namespace, metric.MetricNamespace);
+  assert.deepEqual(alarm.Properties.AlarmActions, ['AlarmTopicArn']);
+  assert.deepEqual([alarm.Properties.Threshold, alarm.Properties.ComparisonOperator, alarm.Properties.TreatMissingData], [0, 'GreaterThanThreshold', 'notBreaching']);
 });

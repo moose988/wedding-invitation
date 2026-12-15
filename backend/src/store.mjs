@@ -448,14 +448,18 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const u = 'SET #lock.#reset = :r', c = `#lock.#version = :v AND #status <> :deleting AND ${prevRev === undefined ? 'attribute_not_exists(#lock.#reset)' : '#lock.#reset.#rev = :pr'}`;
       return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':r': reset, ':v': version, ':deleting': 'deleting', ...(prevRev === undefined ? {} : { ':pr': prevRev }) } }));
     },
-    // The mail did not go out: the link is made unusable. The sends stay counted.
-    async dropLockResetToken(id, tokenHash) {
-      const u = 'REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt', c = '#lock.#reset.#tokenHash = :th';
-      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':th': tokenHash } })); }
+    // The mail did not go out: our link is made unusable, and the link it replaced (still valid when replaced, same code
+    // version) is put back. Only while ours is still the stored link, so a newer mailed link is never touched. The sends
+    // stay counted.
+    async dropLockResetToken(id, tokenHash, previous) {
+      const u = previous ? 'SET #lock.#reset.#tokenHash = :old, #lock.#reset.#expiresAt = :oe' : 'REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt', c = '#lock.#reset.#tokenHash = :th';
+      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':th': tokenHash, ...(previous ? { ':old': previous.tokenHash, ':oe': previous.expiresAt } : {}) } })); }
       catch (error) { if (!error.conflict) throw error; } // already replaced or used: nothing of ours is left
     },
     // One write: the new hash and version, lock.owners rebuilt from the bucket's current owners, the setter fields, the link
-    // used up, an event, the notice for the other owners, and the caller's own LOCKTRY gone. Conditional on the version and
+    // used up, an event, the notice for the other owners, and every try counter of this bucket for the new holders gone
+    // (each rebuilt owner's LOCKTRY and the bucket ceiling: old guesses say nothing about the new code; at most 22 items
+    // with 20 owners). Daily budgets (UID#...) span buckets and stay. Conditional on the version and
     // the link that were checked, on ownersRev (so the rebuilt list is exact) and on the event sequence, so one link lands
     // once however many resets race for it.
     resetLock(id, { lock, tokenHash, ownersRev, next, event, notice, uid }) {
@@ -464,7 +468,8 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const c = `#lock.#version = :v AND #lock.#reset.#tokenHash = :th AND #status <> :deleting AND ${ownersRev === undefined ? 'attribute_not_exists(#ownersRev)' : '#ownersRev = :r'} AND ${ev.cond}`;
       return send(new TransactWriteCommand({ TransactItems: [
         { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#lockOwners': 'owners' }, ExpressionAttributeValues: { ':h': next.hash, ':nv': next.version, ':o': next.owners, ':u': next.setBy, ':t': next.setAt, ':e': next.email, ':n': notice, ':v': lock.version, ':th': tokenHash, ':deleting': 'deleting', ...(ownersRev === undefined ? {} : { ':r': ownersRev }), ...ev.values } } },
-        { Delete: { TableName: table, Key: lockTryKey(id, uid) } },
+        ...[...new Set([uid, ...Object.keys(next.owners)])].map(owner => ({ Delete: { TableName: table, Key: lockTryKey(id, owner) } })),
+        { Delete: { TableName: table, Key: ceilingKey(id) } },
       ] }));
     },
     // Marks the notice seen by one account, only if it is still the notice the account saw. Answers false otherwise.

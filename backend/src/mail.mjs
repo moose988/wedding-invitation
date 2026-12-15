@@ -37,8 +37,8 @@ export function maskEmail(address) {
 }
 
 const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// Event names are typed by people: no control characters (no header or line tricks), and a sane length.
-const cleanName = name => String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) || 'your event';
+// No event name in these mails. Names are typed by owners and admins, and a security mail must not carry text someone
+// else chose (bidi tricks, look-alike links). The owner finds the event from the link or their events page.
 // English first, then Arabic, each as its own paragraphs; HTML gets the Arabic part right to left.
 function compose(subject, en, ar, link) {
   const text = [...en, '', ...ar, '', 'QD Events'].join('\n');
@@ -47,18 +47,17 @@ function compose(subject, en, ar, link) {
   return { subject, text, html };
 }
 
-export function resetEmail({ link, eventName }) {
-  const name = cleanName(eventName);
+export function resetEmail({ link }) {
   return compose('Reset your album code | إعادة تعيين رمز الألبوم', [
     'Hello,',
-    `Someone asked to reset the album code of "${name}" on QD Events.`,
+    'Someone asked to reset the album code of one of your events on QD Events.',
     'To choose a new code, open this link within 30 minutes while signed in to your account:',
     link,
     'The link works once. Every owner of the event will be able to use the new code, and the reset page shows who they are.',
     'If you did not ask for this, ignore this email. Your code stays the same.',
   ], [
     'مرحبا،',
-    `طلب أحدهم إعادة تعيين رمز ألبوم "${name}" على QD Events.`,
+    'طلب أحدهم إعادة تعيين رمز ألبوم إحدى مناسباتك على QD Events.',
     'لاختيار رمز جديد، افتح هذا الرابط خلال 30 دقيقة وأنت مسجل الدخول إلى حسابك:',
     link,
     'يعمل الرابط مرة واحدة فقط. سيتمكن جميع أصحاب المناسبة من استخدام الرمز الجديد، وتوضح صفحة إعادة التعيين من هم.',
@@ -66,31 +65,30 @@ export function resetEmail({ link, eventName }) {
   ], link);
 }
 
-export function lockoutEmail({ eventName, count = 1 }) {
-  const name = cleanName(eventName), times = count === 1 ? 'This happened once in the last day.' : `This happened ${count} times in the last day.`;
+export function lockoutEmail({ count = 1 } = {}) {
+  const times = count === 1 ? 'This happened once in the last day.' : `This happened ${count} times in the last day.`;
   return compose('Album code entered wrong too many times | إدخال خاطئ متكرر لرمز الألبوم', [
     'Hello,',
-    `The album code of "${name}" was entered wrong too many times, so that account has to wait before it can try again. ${times}`,
+    `The album code of one of your events on QD Events was entered wrong too many times, so that account has to wait before it can try again. ${times}`,
     'Your photos stay locked. If this was not you or another owner of the event, change the code from the event page.',
     'If you forgot the code, you can reset it by email from the same page.',
   ], [
     'مرحبا،',
-    `تم إدخال رمز ألبوم "${name}" بشكل خاطئ عدة مرات، لذلك يجب على ذلك الحساب الانتظار قبل المحاولة مرة أخرى. عدد المرات خلال آخر يوم: ${count}.`,
+    `تم إدخال رمز ألبوم إحدى مناسباتك على QD Events بشكل خاطئ عدة مرات، لذلك يجب على ذلك الحساب الانتظار قبل المحاولة مرة أخرى. عدد المرات خلال آخر يوم: ${count}.`,
     'ما زالت صورك مقفلة. إذا لم يكن ذلك أنت أو أحد أصحاب المناسبة، غيّر الرمز من صفحة المناسبة.',
     'إذا نسيت الرمز، يمكنك إعادة تعيينه عبر البريد الإلكتروني من الصفحة نفسها.',
   ]);
 }
 
-export function ownerAddedEmail({ eventName }) {
-  const name = cleanName(eventName);
+export function ownerAddedEmail() {
   return compose('A new owner was added to your event | تمت إضافة مالك جديد إلى مناسبتك', [
     'Hello,',
-    `A new owner was added to "${name}" on QD Events.`,
+    'A new owner was added to one of your events on QD Events whose album has a code.',
     'They cannot open the album with your current code. If the code is reset by email, every owner at that time, including them, will be able to use the new code.',
     'If you did not expect this, contact QD Events.',
   ], [
     'مرحبا،',
-    `تمت إضافة مالك جديد إلى "${name}" على QD Events.`,
+    'تمت إضافة مالك جديد إلى إحدى مناسباتك على QD Events التي لألبومها رمز.',
     'لا يمكنه فتح الألبوم بالرمز الحالي. إذا أعيد تعيين الرمز عبر البريد الإلكتروني، سيتمكن جميع الأصحاب في ذلك الوقت، ومنهم هذا المالك، من استخدام الرمز الجديد.',
     'إذا لم تكن تتوقع ذلك، تواصل مع QD Events.',
   ]);

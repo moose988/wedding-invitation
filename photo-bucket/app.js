@@ -194,10 +194,61 @@ function renderSettings() {
     <p id="staffCount"></p><p id="usageLine" class="pb-usage" role="status" hidden></p>
     ${frozenNotice()}${notice()}<div class="pb-section-head">
     <button type="button" id="pauseButton"></button><button type="button" id="freezeButton" class="pb-danger"></button></div>
-    <p id="message" class="pb-message" role="status"></p></section>${detailsForm()}`;
+    <p id="message" class="pb-message" role="status"></p></section>
+    ${online && bucket.canAdmin ? `<section class="pb-panel" aria-labelledby="phonesHeading">
+      <h2 id="phonesHeading">Phones</h2><p id="phonesLine" role="status">Loading phones…</p>
+      <p class="pb-subtle">Each phone takes a place the first time it uploads. Leave a little room, for example 12 for 10 people.</p>
+      <form id="phoneLimitForm">
+        <label>Phone limit<input type="number" name="limit" min="1" max="500" inputmode="numeric" placeholder="No limit" required></label>
+        <button class="pb-primary" type="submit">Save</button>
+        <button type="button" id="removePhoneLimit">Remove limit</button>
+      </form>
+      <ol id="phoneList" class="pb-phone-list"></ol>
+    </section>` : ''}${detailsForm()}`;
+  if (online && bucket.canAdmin && adapter.phones) bindPhones();
   bindSettings();
   syncDetails();
   app.setAttribute('aria-busy', 'false');
+}
+function bindPhones() {
+  const form = $('#phoneLimitForm'), list = $('#phoneList'), line = $('#phonesLine');
+  const input = form.elements.limit;
+  async function refresh(request) {
+    const controls = [...form.elements, ...list.querySelectorAll('button')];
+    controls.forEach(control => { control.disabled = true; });
+    message('');
+    try {
+      const { limit, used, slots } = await request();
+      input.value = limit ?? '';
+      line.textContent = limit === null ? `${used} phone${used === 1 ? '' : 's'} joined. No limit.` : `${used} of ${limit} phone${limit === 1 ? '' : 's'} used.`;
+      if (slots) list.innerHTML = slots.map(({ slotId, claimedAt, state }, index) => {
+        const joined = new Date(claimedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+        return `<li><span>Phone ${index + 1}<br><span class="pb-subtle">Joined ${h(joined)}</span></span>
+          ${state === 'freed' ? '<span class="pb-subtle">Removed</span>' : `<button type="button" data-slot="${h(slotId)}">Free this place</button>`}</li>`;
+      }).join('') || '<li>No phone has uploaded yet.</li>';
+    } catch (error) {
+      line.textContent = '';
+      message(friendlyError(error), true);
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
+  listen('#phoneLimitForm', 'submit', event => {
+    event.preventDefault();
+    const limit = input.valueAsNumber;
+    return refresh(() => adapter.setPhoneLimit(bucket.id, limit));
+  });
+  listen('#removePhoneLimit', 'click', () => refresh(() => adapter.setPhoneLimit(bucket.id, null)));
+  listen('#phoneList', 'click', async event => {
+    const slotId = event.target.closest('[data-slot]')?.dataset.slot;
+    if (!slotId || !await confirmAction({
+      title: 'Free this place?',
+      message: 'This phone will stop adding photos. Photos it already added stay in the album. Another phone can then join.',
+      confirmLabel: 'Free this place', danger: true,
+    })) return;
+    await refresh(() => adapter.freePhone(bucket.id, slotId));
+  });
+  void refresh(() => adapter.phones(bucket.id));
 }
 function renderOwner() {
   app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto" tabindex="-1">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header><div id="noticeSlot"></div>${frozenNotice()}${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p>

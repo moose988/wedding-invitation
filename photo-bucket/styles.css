@@ -427,3 +427,13 @@
 
 .pb-lock-forgot-view p[data-kind=calm] { color:var(--ink,#273f35);font-weight:400; }
 .pb-reset-calm { color:var(--ink);font-size:15px; }
+
+#phoneLimitForm,.pb-phone-list li { display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between; }
+#phoneLimitForm { align-items:flex-end;justify-content:flex-start;margin-block:16px; }
+#phoneLimitForm label { flex:1 1 140px;min-inline-size:0; }
+.pb-phone-list { display:grid;gap:8px;list-style:none;padding-inline-start:0;margin-block:0; }
+.pb-phone-list li { border-block-start:1px solid var(--line);padding-block-start:8px; }
+@media (prefers-reduced-motion:no-preference) {
+  #phoneLimitForm button,.pb-phone-list button { transition:transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+  #phoneLimitForm button:active,.pb-phone-list button:active { transform:scale(0.97); }
+}

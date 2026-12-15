@@ -28,7 +28,7 @@ const pageArgs = query => {
   return { limit, cursor: query.cursor };
 };
 // Routes a main admin can still use while a bucket is frozen. Everyone else gets the friendly message.
-const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore)$/;
+const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DELETE \/owners\/[^/]+|GET \/phones|PUT \/phones\/limit|POST \/phones\/free|GET \/backups|POST \/backups\/redrive|GET \/deleted|POST \/deleted\/[^/]+\/restore)$/;
 // While an album has a code, owners and admins need an unlock token for everything under these: photo lists, image and
 // thumbnail URLs, owner deletes, deleted-photo lists and restores. Guests are never asked. Restore-all is the exception:
 // an admin can always bring every deleted photo back, and it answers with counts only.
@@ -68,17 +68,22 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   const needHost = a => { if (a.role !== 'owner') throw new HttpError(403, 'Only the host can do this.', 'HOST_ONLY'); };
   const guestOnly = a => { if (a.role !== 'guest') throw new HttpError(403, 'Open the guest link on a guest device to upload.', 'GUEST_ONLY'); };
   const mayTouch = (a, photo) => { if (a.role === 'guest' && photo.contributorId !== a.contributorId) throw new HttpError(404, 'This photo is not available to you.', 'PHOTO_NOT_FOUND'); };
+  const phoneRefused = kind => new HttpError(403, kind === 'freed' ? 'This phone can no longer add photos to this album. Please ask your host.' : 'This album has reached its phone limit. Please ask your host to make room.', kind === 'freed' ? 'PHONE_REMOVED' : 'PHONE_LIMIT_REACHED');
+  async function checkPhone(bid, a) {
+    const state = await store.claimSlot(bid, a.contributorId, now());
+    if (state !== 'ok') throw phoneRefused(state);
+  }
   const full = () => new HttpError(507, 'This event has reached its storage limit.', 'BUCKET_FULL');
   const paused = () => new HttpError(403, 'Your host has paused new photos. Try again after uploads resume.', 'UPLOADS_PAUSED');
 
   // Limit and usage come from the counter shards; the rest is META. Owner uids and the overdue flag are for admins only.
   const view = async (a, m, counters) => {
-    const [c, lockedOutUntil] = await Promise.all([counters || store.readCounters(m.bucketId), myLockout(a, m)]);
+    const [c, lockedOutUntil, phones] = await Promise.all([counters || store.readCounters(m.bucketId), myLockout(a, m), a.isAdmin ? store.getPhones(m.bucketId) : null]);
     return {
       ...publicMeta(m), usedBytes: c.usedBytes, limitBytes: m.limitBytes, limitGb: m.limitGb, photoCount: c.photoCount, backupBytes: c.backupBytes, frozen: Boolean(m.frozen), showUploaderNames: namesShown(m), expired: expired(m), canFreeze: Boolean(a.isAdmin), canAdmin: Boolean(a.isAdmin),
       locked: Boolean(m.lock), lockedOutUntil, // the caller's own lockout only; never the hash, email, reset or anyone else's tries
       canUnlock: mayUseCode(a, m), // keypad, or "Locked by owner"
-      ...(a.isAdmin ? { owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : { resetNotice: noticeFor(a, m) }),
+      ...(a.isAdmin ? { phoneLimit: phones.limit, phonesUsed: phones.used, owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : { resetNotice: noticeFor(a, m) }),
     };
   };
   // The bucket's own rules, applied after we know who is asking. Order matters: strangers learn nothing about its state.
@@ -173,6 +178,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       if (existing.revision !== body.expectedRevision) throw new HttpError(409, 'This photo changed in another tab. Reopen it before saving.', 'REVISION_CONFLICT');
     } else if (meta.paused) throw paused();
     if (await store.getDeleted(bid, pid + '.' + id)) throw new HttpError(409, 'Upload already used.', 'PHOTO_EXISTS');
+    await checkPhone(bid, a);
     const sourceImage = objectKeys.incomingImage(bid, pid, id), sourceThumb = objectKeys.incomingThumb(bid, pid, id);
     const lost = async () => { const winner = await store.getPhoto(bid, pid); if (same(winner)) return publicPhoto(winner); throw new HttpError(400, 'The upload did not finish. Please retry.', 'UPLOAD_INCOMPLETE'); };
     const [size, thumbSize] = await Promise.all([inspect(sourceImage, { maxBytes: LIMITS.fileBytes, maxEdge: LIMITS.edge }), inspect(sourceThumb, { maxBytes: LIMITS.thumbBytes, maxEdge: 640 })]);
@@ -188,15 +194,17 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     for (let attempt = 0; ; attempt++) {
       const stamp = now();
       photo = { id: pid, bucketId: bid, contributorId: a.contributorId, name: uploader, source: 'guest', size, thumbSize, bytes, imageKey, thumbKey, uploadId: id, backupState: 'pending', createdAt: previous?.createdAt || stamp, updatedAt: previous ? stamp : undefined, revision: (previous?.revision || 0) + 1 };
-      try { await store.commitPhoto({ bucketId: bid, shards: meta.shards, photo, previous, stamp }); break; }
+      try { await store.commitPhoto({ bucketId: bid, shards: meta.shards, photo, previous, stamp, slotCheck: true }); break; }
       catch (error) {
         if (!error.conflict) throw error; // busy: the client's retry overwrites the copies with the same bytes
         const winner = await store.getPhoto(bid, pid); if (same(winner)) return publicPhoto(winner);
+        const freed = error.reason === 'item' && (await store.getSlot(bid, a.contributorId))?.state === 'freed';
         // Same revision, so only the old photo's backup finished meanwhile: replace it again with its fresh record.
-        if (error.reason === 'item' && previous && winner?.uploadId === previous.uploadId && winner.revision === previous.revision && attempt < 3) { previous = winner; continue; }
+        if (!freed && error.reason === 'item' && previous && winner?.uploadId === previous.uploadId && winner.revision === previous.revision && attempt < 3) { previous = winner; continue; }
         // These copies are now orphans, unless a parallel retry of this same upload is about to commit the exact keys.
         // A tombstone lets the sweep remove them after its grace period, and the sweep refuses if a photo owns them by then.
         if (error.reason !== 'gone') await store.addTombstone(bid, { id: pid, uploadId: id }, now()).catch(tombError => console.error(JSON.stringify({ orphanTombstoneFailed: pid, error: tombError.name })));
+        if (freed) throw phoneRefused('freed');
         throwRefused(error);
       }
     }
@@ -458,6 +466,27 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       } while (cursor && now() - started < RESTORE_ALL_MS);
       return reply(200, { deleted, restorable, ...(cursor ? { partial: true } : {}) });
     }
+    if (method === 'PUT' && rest === '/phones/limit') {
+      needAdmin(a);
+      const { limit } = body;
+      if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 500)) {
+        throw new HttpError(400, 'Choose a number from 1 to 500, or no limit.', 'INVALID_REQUEST');
+      }
+      await store.setPhoneLimit(bid, limit);
+      return reply(200, await store.getPhones(bid));
+    }
+    if ((method === 'GET' && rest === '/phones') || (method === 'POST' && rest === '/phones/free')) {
+      needAdmin(a);
+      if (method === 'POST') {
+        const { slotId } = body;
+        if (typeof slotId !== 'string' || slotId.length !== 36 || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(slotId)) {
+          throw new HttpError(400, 'Choose a phone from the list.', 'INVALID_REQUEST');
+        }
+        if (await store.freeSlot(bid, slotId, now()) === 'missing') throw new HttpError(404, 'This phone is no longer on the list.', 'SLOT_NOT_FOUND');
+      }
+      const [phones, slots] = await Promise.all([store.getPhones(bid), store.listSlots(bid)]);
+      return reply(200, { ...phones, slots });
+    }
     // Staff can restore in bulk, but only sales demos allow individual photo access.
     if (a.role === 'owner' && a.isAdmin && meta.demo !== true &&
         (LOCKED_ROUTE.test(rest) || rest === '/uploads') && rest !== RESTORE_ALL) {
@@ -582,6 +611,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       if (!Number.isInteger(size) || size < 1 || size > LIMITS.fileBytes || !Number.isInteger(thumbSize) || thumbSize < 1 || thumbSize > LIMITS.thumbBytes) throw new HttpError(400, 'Choose a smaller photo.', 'INVALID_PHOTO');
       const existing = await store.getPhoto(bid, pid);
       if (existing) { mayTouch(a, existing); if (!body.replace) return reply(200, { exists: publicPhoto(existing) }); } else if (meta.paused) throw paused();
+      await checkPhone(bid, a);
       const delta = size + thumbSize - (existing?.bytes || 0);
       if (delta > 0 && (await store.readCounters(bid)).freeBytes < delta) throw full();
       const id = randomUUID().replaceAll('-', '');

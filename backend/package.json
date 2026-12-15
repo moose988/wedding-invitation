@@ -15,7 +15,7 @@
     "yaml": "^2.9.1"
   },
   "scripts": {
-    "test": "node --test test/backend.test.mjs test/concurrency.test.mjs test/album-lock.test.mjs test/album-lock-reset.test.mjs",
+    "test": "node --test test/backend.test.mjs test/concurrency.test.mjs test/album-lock.test.mjs test/album-lock-reset.test.mjs test/phones.test.mjs",
     "test:concurrency": "node --test test/concurrency.test.mjs",
     "support-reset": "AWS_REGION=${AWS_REGION:-eu-north-1} node scripts/album-lock-support-reset.mjs ${PBS_STAGE:-shared}"
   }

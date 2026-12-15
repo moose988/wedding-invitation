@@ -13,6 +13,8 @@ export function validateFile(file) {
   if (!LIMITS.types.includes(file.type)) throw new Error('Choose a JPEG, PNG, WebP or AVIF photo. HEIC is not converted; export it as JPEG first.');
 }
 export function friendlyError(error) {
+  if (error?.code === 'PHONE_LIMIT_REACHED') return 'This album has reached its phone limit, so this photo was not added. It stays on your phone. Please ask your host to make room, then press Retry.';
+  if (error?.code === 'PHONE_REMOVED') return 'This phone can no longer add photos to this album. Your earlier photos are still here. Please ask your host.';
   if (error?.code === 'BUCKET_FULL') return 'The photo collection for this event is full, so this photo was not added. Please let your host know. It stays on your phone and Retry will work once they add space.';
   if (error?.code === 'ALBUM_LOCKED') return 'This album is locked. Enter the album code to continue.';
   if (error?.name === 'QuotaExceededError') return 'This device is out of storage. Free some browser storage, then retry.';

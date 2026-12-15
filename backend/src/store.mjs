@@ -203,6 +203,22 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
   } } });
   const unschedule = (id, d) => ({ Delete: condition(retentionKey(id, d.deletedId), '#deletionId = :g', { ':g': d.deletionId }) });
 
+  const phonesKey = id => ({ pk: pk(id), sk: 'PHONES' });
+  const slotKey = (id, contributorId) => ({ pk: pk(id), sk: 'SLOT#' + contributorId });
+  async function slotRows(id) {
+    const rows = [];
+    let cursor;
+    do {
+      const page = await send(new QueryCommand({
+        TableName: table, KeyConditionExpression: '#pk = :p AND begins_with(#sk, :s)',
+        ExpressionAttributeNames: names('#pk #sk'), ExpressionAttributeValues: { ':p': pk(id), ':s': 'SLOT#' },
+        ConsistentRead: true, ExclusiveStartKey: cursor,
+      }));
+      rows.push(...(page.Items || []));
+      cursor = page.LastEvaluatedKey;
+    } while (cursor);
+    return rows;
+  }
   const getItem = Key => send(new GetCommand({ TableName: table, Key, ConsistentRead: true })).then(r => r.Item);
   // The caller's own counters, and the bucket's ceiling unless the caller set the code (they are never limited by it).
   async function getLockState(id, uid, { ceiling = true } = {}) {
@@ -321,7 +337,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const live = await strongItems(page.items.map(({ sk }) => ({ pk: pk(id), sk })));
       return { items: live.filter(p => !contributorId || p.contributorId === contributorId), nextCursor: page.nextCursor };
     },
-    async commitPhoto({ bucketId: id, shards, photo, previous, stamp }) {
+    async commitPhoto({ bucketId: id, shards, photo, previous, stamp, slotCheck = false }) {
       // Checking backupState too keeps backupBytes exact: if the old photo's backup finished meanwhile, its size is re-read.
       const put = { TableName: table, Item: photoItem(id, photo), ConditionExpression: previous ? '#revision = :prev AND #backupState = :bs AND #uploadId = :pu' : 'attribute_not_exists(#sk)', ExpressionAttributeNames: previous ? { '#revision': 'revision', '#backupState': 'backupState', '#uploadId': 'uploadId' } : { '#sk': 'sk' }, ...(previous ? { ExpressionAttributeValues: { ':prev': previous.revision, ':bs': previous.backupState, ':pu': previous.uploadId } } : {}) };
       const items = [{ Put: put }, { ConditionCheck: {
@@ -332,6 +348,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
         if (previous.restoredFromBackup) items.push({ Delete: { TableName: table, Key: deletedKey(id, `${previous.id}.${previous.uploadId}`) } });
       }
       const charge = { delta: photo.bytes - (previous?.bytes || 0), photos: previous ? 0 : 1, backup: 0 - (previous?.backupSize || 0), allow: previous ? 'live' : 'open' };
+      if (slotCheck) items.push({ ConditionCheck: condition(slotKey(id, photo.contributorId), '#state = :a', { ':a': 'active' }) });
       await withShard(id, shards, charge, items);
     },
     // Rule for guests: the record goes and the quota is released in one transaction, with a tombstone so the file purge
@@ -616,6 +633,59 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       return keys.length;
     },
     // Fixed-window counter. Over the limit raises a conflict; the handler turns that into 429.
+    async getPhones(id) {
+      const item = await getItem(phonesKey(id));
+      return { limit: item?.limit ?? null, used: item?.used ?? 0 };
+    },
+    getSlot: (id, contributorId) => getItem(slotKey(id, contributorId)),
+    async claimSlot(id, contributorId, stamp) {
+      // Clearing site data gives a guest a new contributorId and requires another place.
+      const key = slotKey(id, contributorId);
+      const slot = await getItem(key);
+      if (slot) return slot.state === 'active' ? 'ok' : 'freed';
+      try {
+        await transaction([
+          active(id),
+          { Put: { TableName: table, Item: { ...key, slotId: randomUUID(), state: 'active', claimedAt: stamp },
+            ConditionExpression: 'attribute_not_exists(#sk)', ExpressionAttributeNames: names('#sk') } },
+          { Update: condition(phonesKey(id), 'attribute_not_exists(#limit) OR #used < #limit OR (attribute_not_exists(#used) AND :zero < #limit)',
+            { ':one': 1, ':zero': 0 }, 'ADD #used :one') },
+        ]);
+        return 'ok';
+      } catch (error) {
+        if (!error.conflict || error.failed.includes(0)) throw error;
+        if (error.failed.includes(1)) {
+          const winner = await getItem(key);
+          if (winner) return winner.state === 'active' ? 'ok' : 'freed';
+          throw error;
+        }
+        if (error.failed.includes(2)) return 'full';
+        throw error;
+      }
+    },
+    async listSlots(id) {
+      return (await slotRows(id)).sort((a, b) => a.claimedAt - b.claimedAt)
+        .map(({ slotId, state, claimedAt, freedAt }) => ({ slotId, state, claimedAt, freedAt }));
+    },
+    async freeSlot(id, slotId, stamp) {
+      const slot = (await slotRows(id)).find(row => row.slotId === slotId);
+      if (!slot) return 'missing';
+      if (slot.state === 'freed') return 'ok';
+      const key = { pk: pk(id), sk: slot.sk };
+      try {
+        await transaction([
+          { Update: condition(key, '#state = :a', { ':a': 'active', ':f': 'freed', ':t': stamp }, 'SET #state = :f, #freedAt = :t') },
+          { Update: condition(phonesKey(id), '#used > :zero', { ':zero': 0, ':minus': -1 }, 'ADD #used :minus') },
+        ]);
+      } catch (error) {
+        if (!error.conflict || !error.failed.includes(0) || (await getItem(key))?.state !== 'freed') throw error;
+      }
+      return 'ok';
+    },
+    setPhoneLimit(id, limit) {
+      return transaction([active(id), { Update: condition(phonesKey(id), undefined,
+        limit === null ? undefined : { ':l': limit }, limit === null ? 'REMOVE #limit' : 'SET #limit = :l') }]);
+    },
     rateHit({ bucketId: id, key, max, windowMs, now }) {
       const windowStart = Math.floor(now / windowMs) * windowMs, c = 'attribute_not_exists(#n) OR #n < :max', u = 'ADD #n :one SET #ttl = :ttl';
       return transaction([active(id), { Update: { TableName: table, Key: { pk: pk(id), sk: `RATE#${key}#${windowStart}` }, UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':one': 1, ':max': max, ':ttl': Math.floor((windowStart + windowMs) / 1000) + 3600 } } }]);

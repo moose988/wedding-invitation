@@ -16,7 +16,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // passcode screen as they are; retrying a 429 lockout would only inflate the server's 429 alarm.
 // The emailed reset is final too: 429 RESET_RATE_LIMITED waits up to an hour and must never be retried by itself, and 503
 // RESET_DISABLED is a setting, not trouble.
-const finalFailure = (status, code) => status === 507 || ['BUCKET_FROZEN', 'WRONG_CODE', 'ALBUM_LOCKED_OUT', 'RESET_RATE_LIMITED', 'RESET_DISABLED'].includes(code);
+const finalFailure = (status, code) => status === 507 || ['PHONE_LIMIT_REACHED', 'PHONE_REMOVED', 'BUCKET_FROZEN', 'WRONG_CODE', 'ALBUM_LOCKED_OUT', 'RESET_RATE_LIMITED', 'RESET_DISABLED'].includes(code);
 
 // Album unlock token: one per bucket, tab-scoped (sessionStorage, never localStorage). The typed code is never stored.
 const unlockKey = bucketId => `photo-bucket:unlock:${bucketId}`;
@@ -151,6 +151,9 @@ export function ownerAdapterApi(user) {
     },
     // Admins may pass { uid } to list the buckets another account owns.
     list: ({ uid } = {}) => allPages(cursor => api('GET', '/owner/list', { query: { limit: 50, ...(uid ? { uid } : {}), ...cursor } })),
+    phones: bucketId => api('GET', `/b/${validId(bucketId)}/phones`),
+    setPhoneLimit: (bucketId, limit) => api('PUT', `/b/${validId(bucketId)}/phones/limit`, { body: { limit } }),
+    freePhone: (bucketId, slotId) => api('POST', `/b/${validId(bucketId)}/phones/free`, { body: { slotId } }),
     setSize: (bucketId, gb) => api('PUT', `/b/${validId(bucketId)}/size`, { body: { gb: Number(gb) } }),
     addOwner: (bucketId, uid) => api('POST', `/b/${validId(bucketId)}/owners`, { body: { uid } }),
     removeOwner: (bucketId, uid) => api('DELETE', `/b/${validId(bucketId)}/owners/${encodeURIComponent(uid)}`),

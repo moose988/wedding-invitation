@@ -188,7 +188,7 @@ html[data-i18n-pending] .planner-login {
   color: var(--login-muted);
   cursor: pointer;
   direction: ltr;
-  transition: border-color 160ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 
 .planner-login__lang span {
@@ -254,16 +254,16 @@ html[data-i18n-pending] .planner-login {
   font-weight: 600;
 }
 
-/* On a narrow card the customer title is two lines in English and one in Arabic, and the
-   lede wraps differently per language and font load state. Hold two lines of each there,
-   so switching language or a late font never moves the form. Wider cards fit one line. */
+/* On a narrow card the title and description wrap differently per language and font load
+   state. The heading as a whole holds its tallest height, so switching language or a late
+   font never moves the form, and the title always sits right next to its description. */
 @media (max-width: 479px) {
-  .customer-login-page .planner-login__card h1 {
-    min-height: 80px;
+  .admin-login-page .planner-login__card-heading {
+    min-height: 126px;
   }
 
-  .planner-login__lede {
-    min-height: 48px;
+  .customer-login-page .planner-login__card-heading {
+    min-height: 166px;
   }
 }
 
@@ -325,7 +325,7 @@ html[data-i18n-pending] .planner-login {
 }
 
 .planner-login__input::placeholder {
-  color: #8c9189;
+  color: #6f756d;
   opacity: 1;
 }
 
@@ -430,14 +430,34 @@ html[dir="rtl"] .planner-login__password-wrap .planner-login__input {
   display: none;
 }
 
-/* Caps Lock hint and Forgot password share one fixed height row under the password. */
+/* The password error or the Caps Lock hint, and Forgot password, share one fixed 44px row
+   right under the field. The error wins over the hint; nothing below the row ever moves. */
 .planner-login__assist {
   display: flex;
-  min-height: 44px;
+  height: 44px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: -2px;
+}
+
+.planner-login__assist-message {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.planner-login__assist-message > * {
+  grid-area: 1 / 1;
+}
+
+.planner-login__assist-message .planner-login__field-error {
+  min-height: 0;
+  margin: 0;
+  line-height: 18px;
+}
+
+.planner-login__assist-message .planner-login__field-error:not(:empty) + .planner-login__caps {
+  display: none;
 }
 
 .planner-login__caps {
@@ -482,7 +502,7 @@ html[dir="rtl"] .planner-login__password-wrap .planner-login__input {
   text-decoration-color: rgba(31, 90, 77, 0.35);
   text-decoration-thickness: 1px;
   text-underline-offset: 4px;
-  transition: text-decoration-color 150ms ease, color 150ms ease;
+  transition: text-decoration-color 150ms ease, color 150ms ease, background-color 150ms ease;
 }
 
 .planner-login__forgot {
@@ -713,6 +733,27 @@ html[dir="rtl"] .planner-login__submit-arrow {
   text-underline-offset: 4px;
 }
 
+/* ---------- Press: a quick tint on every tap target, not only Sign in ---------- */
+
+.planner-login__password-toggle:active {
+  background: #e3eae2;
+  color: var(--login-emerald-deep);
+  transition-duration: 100ms;
+}
+
+.planner-login__lang:active {
+  background: #efe7d8;
+  transition-duration: 100ms;
+}
+
+.planner-login__forgot:active,
+.planner-login__link-button:active,
+.planner-login__form-note a:active {
+  background: rgba(31, 90, 77, 0.08);
+  color: var(--login-emerald-deep);
+  transition-duration: 100ms;
+}
+
 /* ---------- Focus (keyboard only, always visible) ---------- */
 
 .planner-login__lang:focus-visible,
@@ -931,6 +972,15 @@ html[dir="rtl"] .planner-login__submit-arrow {
     box-shadow: none;
   }
 
+  /* Without a card edge the reserved status lines read as an empty band: keep it tight. */
+  .planner-login__status {
+    margin-top: 8px;
+  }
+
+  .planner-login__card-footer {
+    margin-top: 0;
+  }
+
   .planner-login__card h1 {
     font-size: 40px;
     line-height: 46px;
@@ -941,14 +991,22 @@ html[dir="rtl"] .planner-login__submit-arrow {
     line-height: 46px;
   }
 
-  .customer-login-page .planner-login__card h1 {
-    min-height: 92px;
+  /* Tallest heading at desktop widths (English, two line title), measured with web fonts. */
+  .customer-login-page .planner-login__card-heading {
+    min-height: 154px;
   }
 
   .planner-login__form-note {
     align-self: end;
     margin: 0;
     padding-block-end: 8px;
+  }
+}
+
+/* Until the form column reaches its full 400px, the English admin description wraps to two lines. */
+@media (min-width: 960px) and (max-width: 1099px) {
+  .admin-login-page .planner-login__card-heading {
+    min-height: 132px;
   }
 }
 
@@ -1270,16 +1328,17 @@ html[dir="rtl"] .planner-login__submit-arrow {
 
 /* ---------- Motion: calm, once, and only for people who have not asked for less ---------- */
 
+/* Entrances wait until the Arabic copy is in place, so they never play while the page is hidden. */
 @media (prefers-reduced-motion: no-preference) {
-  .planner-login__panel {
+  html:not([data-i18n-pending]) .planner-login__panel {
     animation: login-panel-in 700ms var(--login-ease-out) both;
   }
 
-  .planner-login__card {
+  html:not([data-i18n-pending]) .planner-login__card {
     animation: login-rise 520ms var(--login-ease-out) 80ms both;
   }
 
-  .planner-login__invitation {
+  html:not([data-i18n-pending]) .planner-login__invitation {
     animation: login-settle 900ms var(--login-ease-out) 200ms both;
   }
 }

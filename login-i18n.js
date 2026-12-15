@@ -23,6 +23,7 @@ export const LOGIN_COPY = {
       credentials: "That email and password do not match. Try again or reset your password.",
       tooMany: "Too many attempts. Please wait a few minutes and try again.",
       network: "We could not reach the server. Check your connection and try again.",
+      unexpected: "Something went wrong. Please try again.",
       notConfigured: "Sign in is not set up yet, so dashboard access is unavailable.",
       notReady: "Sign in is still getting ready. Please try again in a moment.",
       prepareFailed: "Sign in could not be prepared. Please refresh and try again.",
@@ -89,6 +90,7 @@ export const LOGIN_COPY = {
       credentials: "البريد الإلكتروني وكلمة المرور غير متطابقين. حاول مرة أخرى أو أعد تعيين كلمة المرور.",
       tooMany: "محاولات كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مرة أخرى.",
       network: "تعذر الاتصال بالخادم. تحقق من اتصالك وحاول مرة أخرى.",
+      unexpected: "حدث خطأ ما. يرجى المحاولة مرة أخرى.",
       notConfigured: "تسجيل الدخول غير مُعدّ بعد، لذلك لوحة التحكم غير متاحة.",
       notReady: "تسجيل الدخول قيد التجهيز. يرجى المحاولة بعد لحظات.",
       prepareFailed: "تعذر تجهيز تسجيل الدخول. يرجى تحديث الصفحة والمحاولة مرة أخرى.",
@@ -152,11 +154,22 @@ export function validateLogin({ email, password } = {}) {
   };
 }
 
-// Every credential style failure gets the same message, so the form never says which emails have accounts.
+// Every credential failure gets the same message, so the form never says which emails have accounts.
+// Anything else (a Firestore read after a good sign in, a script error, a new auth code) is not the
+// person's typing, so it must not tell them their password is wrong.
+const CREDENTIAL_CODES = new Set([
+  "auth/invalid-credential",
+  "auth/invalid-login-credentials",
+  "auth/wrong-password",
+  "auth/user-not-found",
+  "auth/invalid-email",
+  "auth/user-disabled",
+]);
+
 export function signInErrorKey(code) {
   if (code === "auth/too-many-requests") return "tooMany";
   if (code === "auth/network-request-failed") return "network";
-  return "credentials";
+  return CREDENTIAL_CODES.has(code) ? "credentials" : "unexpected";
 }
 
 export function pageSurface(doc) {

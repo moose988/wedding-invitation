@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./dashboard-login.css?v=20261215-login-redesign-1" />
+    <link rel="stylesheet" href="./dashboard-login.css?v=20261215-login-redesign-2" />
     <link rel="stylesheet" href="./skeleton.css?v=1" />
   </head>
   <body class="planner-login-page customer-login-page" data-account-surface="customer">
@@ -95,7 +95,7 @@
             <p class="planner-login__lede" id="loginDescription" data-i18n="description">Sign in to manage your events, guests and seating.</p>
           </div>
 
-          <form class="planner-login__form" id="loginForm" novalidate>
+          <form class="planner-login__form" id="loginForm" method="post" novalidate>
             <div class="planner-login__field">
               <label class="planner-login__label" for="loginEmail" data-i18n="emailLabel">Email</label>
               <input
@@ -149,9 +149,11 @@
                   </svg>
                 </button>
               </div>
-              <p class="planner-login__field-error" id="loginPasswordError"></p>
               <div class="planner-login__assist">
-                <p class="planner-login__caps" id="capsLockHint" aria-live="polite"></p>
+                <div class="planner-login__assist-message">
+                  <p class="planner-login__field-error" id="loginPasswordError"></p>
+                  <p class="planner-login__caps" id="capsLockHint" aria-live="polite"></p>
+                </div>
                 <button
                   class="planner-login__forgot"
                   type="button"
@@ -179,7 +181,7 @@
           <section class="planner-login__reset" id="resetPanel" aria-labelledby="resetTitle" hidden>
             <h2 id="resetTitle" data-i18n-reset="title">Reset your password</h2>
             <p id="resetDescription" data-i18n-reset="description">Enter your email and we will send you a link to choose a new password.</p>
-            <form class="planner-login__reset-form" id="resetForm" novalidate>
+            <form class="planner-login__reset-form" id="resetForm" method="post" novalidate>
               <div class="planner-login__field">
                 <label class="planner-login__label" for="resetEmail" id="resetEmailLabel" data-i18n-reset="emailLabel">Email</label>
                 <input class="planner-login__input" id="resetEmail" name="resetEmail" dir="ltr" type="email" inputmode="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="name@example.com" data-i18n-placeholder="emailPlaceholder" aria-describedby="resetStatus" required />
@@ -208,8 +210,8 @@
       </section>
     </main>
 
-    <script type="module" src="./login-i18n.js?v=20261215-login-redesign-1"></script>
-    <script type="module" src="./dashboard-login.js?v=20261215-login-redesign-1"></script>
+    <script type="module" src="./login-i18n.js?v=20261215-login-redesign-2"></script>
+    <script type="module" src="./dashboard-login.js?v=20261215-login-redesign-2"></script>
     <script type="module" src="./action-feedback.js"></script>
   </body>
 </html>

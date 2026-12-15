@@ -14,7 +14,7 @@ import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
 import { RESET_COPY, cooldownRemainingMs, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
-import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261215-login-redesign-1";
+import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261215-login-redesign-2";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -48,6 +48,7 @@ let resetBusy = false;
 let resetLang = "en";
 // Messages are kept as copy keys, so switching language re-renders whatever is showing.
 const ui = { lang: "en", status: null, errors: { email: null, password: null }, capsOn: false, resetMessage: null };
+const PASSWORD_DESCRIBED_BY = "loginPasswordError capsLockHint";
 
 init();
 
@@ -111,6 +112,8 @@ async function handleLogin(event) {
     return;
   }
 
+  // Submit as a real password field, so the browser offers to save it even if it was shown.
+  setPasswordVisible(false);
   const email = event.currentTarget.email.value.trim();
   const password = event.currentTarget.password.value;
   setStatus("signingIn", "info");
@@ -126,8 +129,11 @@ async function handleLogin(event) {
     redirectAfterLogin();
   } catch (error) {
     // One message for every credential failure, so the page never reveals which emails have accounts.
-    console.warn("Sign in did not complete.", error?.code || "unknown");
-    setStatus(signInErrorKey(error?.code), "error");
+    // Anything unexpected (a Firestore read after a good sign in, a script error) keeps its full stack.
+    const key = signInErrorKey(error?.code);
+    if (key === "unexpected") console.error(error);
+    else console.warn("Sign in did not complete.", error?.code);
+    setStatus(key, "error");
   } finally {
     if (!isRedirecting) {
       setSubmitLoading(false);
@@ -147,6 +153,9 @@ function renderStatus() {
   elements.authStatus.textContent = ui.status ? copy[ui.status.key] || "" : "";
   if (ui.status) elements.authStatus.dataset.tone = ui.status.tone;
   else delete elements.authStatus.dataset.tone;
+  // Focus moves to the password field after an error, so the field itself points at the message.
+  const tone = ui.status?.tone;
+  elements.passwordInput.setAttribute("aria-describedby", tone === "error" ? `${PASSWORD_DESCRIBED_BY} authStatus` : PASSWORD_DESCRIBED_BY);
 }
 
 function setFieldError(field, key) {
@@ -213,13 +222,17 @@ function renderDynamicCopy() {
 }
 
 function togglePasswordVisibility() {
-  const isVisible = elements.passwordInput.type === "text";
-  elements.passwordInput.type = isVisible ? "password" : "text";
-  elements.passwordToggle.setAttribute("aria-pressed", String(!isVisible));
+  setPasswordVisible(elements.passwordInput.type !== "text");
+}
+
+function setPasswordVisible(visible) {
+  elements.passwordInput.type = visible ? "text" : "password";
+  if (!elements.passwordToggle) return;
+  elements.passwordToggle.setAttribute("aria-pressed", String(visible));
   const copy = loginCopy(ui.lang, surface());
-  elements.passwordToggle.setAttribute("aria-label", isVisible ? copy.showPassword : copy.hidePassword);
-  elements.eyeShow.hidden = !isVisible;
-  elements.eyeHide.hidden = isVisible;
+  elements.passwordToggle.setAttribute("aria-label", visible ? copy.hidePassword : copy.showPassword);
+  elements.eyeShow.hidden = visible;
+  elements.eyeHide.hidden = !visible;
 }
 
 function setSubmitLoading(isLoading) {

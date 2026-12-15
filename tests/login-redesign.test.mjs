@@ -34,11 +34,71 @@ test('inline validation catches empty and malformed input before any Firebase ca
 });
 
 test('sign in errors map to friendly copy that never reveals whether an account exists', () => {
-  for (const code of ['auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email', 'auth/user-disabled', undefined, 'auth/something-new']) {
+  for (const code of ['auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email', 'auth/user-disabled']) {
     assert.equal(signInErrorKey(code), 'credentials', String(code));
   }
   assert.equal(signInErrorKey('auth/too-many-requests'), 'tooMany');
   assert.equal(signInErrorKey('auth/network-request-failed'), 'network');
+});
+
+test('M1: only credential codes say the details do not match; anything else is an unexpected error', () => {
+  // a Firestore failure after a good sign in, a JS exception, or an unknown auth code
+  for (const code of [undefined, null, '', 'permission-denied', 'unavailable', 'auth/something-new', 'auth/internal-error', 'credentials']) {
+    assert.equal(signInErrorKey(code), 'unexpected', String(code));
+  }
+  assert.equal(LOGIN_COPY.en.common.unexpected, 'Something went wrong. Please try again.');
+  assert.match(LOGIN_COPY.ar.common.unexpected, /[؀-ۿ]/);
+  assert.doesNotMatch(LOGIN_COPY.ar.common.unexpected, /[-–—]/);
+});
+
+test('M1 and L1, L4: the sign in script logs unexpected failures in full, links the error to the password and resets its type', async () => {
+  const js = await read('dashboard-login.js');
+  const handle = js.slice(js.indexOf('async function handleLogin'), js.indexOf('function setStatus'));
+  assert.match(handle, /if \(key === "unexpected"\) console\.error\(error\);/, 'unexpected failures keep the stack');
+  assert.match(handle, /else console\.warn\("Sign in did not complete\.", error\?\.code\)/, 'expected failures log only the code');
+  // L4: the field is a password field again before credentials leave the page, so save prompts see it
+  assert.ok(handle.indexOf('setPasswordVisible(false)') > -1, 'password type is reset');
+  assert.ok(handle.indexOf('setPasswordVisible(false)') < handle.indexOf('signInWithEmailAndPassword'), 'reset happens before sign in');
+  // L1: while a sign in error shows (credentials included), the password field is described by the status line
+  assert.match(js, /PASSWORD_DESCRIBED_BY = "loginPasswordError capsLockHint"/);
+  assert.match(js, /setAttribute\("aria-describedby", tone === "error" \? `\$\{PASSWORD_DESCRIBED_BY\} authStatus` : PASSWORD_DESCRIBED_BY\)/);
+});
+
+test('M3: every sign in and reset form posts, so a password never lands in the URL when scripts fail', async () => {
+  for (const file of Object.values(pages)) {
+    const html = await read(file);
+    const forms = html.match(/<form\b[^>]*>/g);
+    assert.equal(forms.length, 2, `${file} has the sign in and the reset form`);
+    for (const form of forms) assert.match(form, /\bmethod="post"/, `${file}: ${form}`);
+  }
+});
+
+test('M2 and L2, L3, L5: spacing, placeholder contrast, press states and a gated entrance', async () => {
+  const css = await read('dashboard-login.css');
+  // (a) the title sits next to its description; the reserved height lives on the whole heading
+  assert.doesNotMatch(css, /\.planner-login__card h1 \{[^}]*min-height/, 'no min-height on the title');
+  assert.doesNotMatch(css, /\.planner-login__lede \{[^}]*min-height/, 'no min-height on the description');
+  assert.match(css, /@media \(max-width: 479px\) \{\s*\.admin-login-page \.planner-login__card-heading \{\s*min-height: \d+px;/);
+  assert.match(css, /\.customer-login-page \.planner-login__card-heading \{\s*min-height: \d+px;/);
+  // (b) the password error shares the Forgot row with the caps hint, and wins over it
+  for (const file of Object.values(pages)) {
+    const html = await read(file);
+    assert.match(html, /class="planner-login__assist">\s*<div class="planner-login__assist-message">\s*<p class="planner-login__field-error" id="loginPasswordError"><\/p>\s*<p class="planner-login__caps" id="capsLockHint"/, `${file}: error and caps hint share the start of the row`);
+  }
+  assert.match(css, /\.planner-login__assist-message \.planner-login__field-error:not\(:empty\) \+ \.planner-login__caps \{[^}]*display: none/);
+  assert.match(css, /\.planner-login__assist \{[^}]*height: 44px/);
+  // (c) desktop: no empty band between Sign in and the footer rule
+  const desktop = css.slice(css.indexOf('/* ---------- Desktop'));
+  assert.match(desktop, /\.planner-login__status \{\s*margin-top: 8px;/);
+  assert.match(desktop, /\.planner-login__card-footer \{\s*margin-top: 0;/);
+  // L2
+  assert.match(css, /\.planner-login__input::placeholder \{[^}]*color: #6f756d/);
+  // L3: every button has a short press tint, not just Sign in
+  for (const sel of ['password-toggle', 'lang', 'forgot', 'link-button']) {
+    assert.match(css, new RegExp(`\\.planner-login__${sel}:active[^{]*\\{[^}]*transition-duration: 100ms`), `${sel} has a press state`);
+  }
+  // L5: the card waits for the Arabic copy before it rises
+  assert.match(css, /html:not\(\[data-i18n-pending\]\) \.planner-login__card \{\s*animation: login-rise/);
 });
 
 test('both sign in pages are fully translatable: every visible text node is keyed', async () => {
@@ -180,7 +240,7 @@ test('nothing moves: spinner shares the arrow slot, errors and status have reser
     assert.match(html, /class="planner-login__submit-icon" aria-hidden="true">\s*<svg class="planner-login__spinner"[^>]*hidden[\s\S]*?<svg class="planner-login__submit-arrow"/, `${file}: spinner and arrow share one slot`);
     assert.match(html, /id="loginEmailError"/);
     assert.match(html, /class="planner-login__assist"[\s\S]*id="capsLockHint"[\s\S]*id="forgotPasswordLink"/, `${file}: caps hint and forgot link share one row`);
-    assert.match(html, /id="loginPassword"[\s\S]*id="loginPasswordError"[\s\S]*class="planner-login__assist"/, `${file}: password error sits under the field`);
+    assert.match(html, /id="loginPassword"[\s\S]*class="planner-login__assist"[\s\S]*id="loginPasswordError"/, `${file}: password error sits in the row under the field`);
     assert.match(html, /viewport-fit=cover/);
     assert.doesNotMatch(html, /user-scalable=no|maximum-scale/);
     assert.match(html, /<html lang="en" dir="ltr">/);
@@ -188,7 +248,7 @@ test('nothing moves: spinner shares the arrow slot, errors and status have reser
   assert.match(css, /\.planner-login__submit-icon \{[^}]*position: absolute/);
   assert.match(css, /\.planner-login__field-error \{[^}]*min-height: 20px/);
   assert.match(css, /\.planner-login__status \{[^}]*min-height: 40px/);
-  assert.match(css, /\.planner-login__assist \{[^}]*min-height: 44px/);
+  assert.match(css, /\.planner-login__assist \{[^}]*\bheight: 44px/);
   // the shared busy ring from skeleton.css would push the label sideways on the sign in button
   assert.match(css, /\.planner-login__submit\.is-busy::before \{[^}]*content: none/);
   // inputs at 16px or more so iOS never zooms; hover only where a mouse can hover
@@ -207,8 +267,10 @@ test('inline errors use aria-invalid, move focus to the first bad field and keep
   assert.match(js, /setAttribute\("aria-invalid", "true"\)/);
   assert.match(js, /removeAttribute\("aria-invalid"\)/);
   assert.match(js, /\(errors\.email \? emailInput : passwordInput\)\.focus\(\)/);
-  assert.match(js, /setStatus\(signInErrorKey\(error\?\.code\), "error"\)/);
-  assert.doesNotMatch(js, /console\.error\(error\);/, 'a wrong password is not a console error');
+  assert.match(js, /const key = signInErrorKey\(error\?\.code\);/);
+  assert.match(js, /setStatus\(key, "error"\)/);
+  // a wrong password is not a console error; only unexpected failures are
+  assert.equal(js.match(/console\.error\(error\)/g)?.length, 1);
 });
 
 test('old login stylesheets and the customer motion layer are gone and nothing else loads them', async () => {

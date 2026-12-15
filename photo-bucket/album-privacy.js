@@ -23,7 +23,7 @@ export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, o
     <footer><button type="button" id="codeReload" hidden></button><button type="button" id="codeCancel"></button></footer>`;
   dialog.querySelector('#codePadSlot').append(pad.el);
   const offer = document.createElement('dialog'); offer.className = 'pb-dialog pb-offer-dialog'; offer.id = 'codeOffer'; offer.setAttribute('aria-labelledby', 'offerTitle'); offer.setAttribute('aria-describedby', 'offerBody');
-  offer.innerHTML = '<header><h2 id="offerTitle"></h2></header><div class="pb-dialog-body"><p id="offerBody"></p><p class="pb-subtle" id="offerHint"></p></div><footer><button type="button" id="offerLater"></button><button type="button" class="pb-primary" id="offerSet"></button></footer>';
+  offer.innerHTML = '<div class="pb-offer"><span class="pb-offer-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.2"/></svg></span><h2 id="offerTitle"></h2><p id="offerBody"></p><div class="pb-offer-actions"><button type="button" class="pb-primary" id="offerSet"></button><button type="button" class="pb-offer-later" id="offerLater"></button></div><p class="pb-offer-hint" id="offerHint"></p></div>'
   panelSlot.append(panel); noticeSlot.append(banner); document.body.append(dialog, offer);
   const q = (root, id) => root.querySelector('#' + id);
   const c = () => words(lang);

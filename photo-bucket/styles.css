@@ -337,8 +337,25 @@
 
 /* Settings panel */
 .pb-privacy { margin-top:24px;display:grid;gap:12px; }
-.pb-privacy-reminder { margin:0;font-size:13px;color:var(--muted); }
-.pb-offer-dialog footer button { min-height:44px; }
+.pb-privacy-reminder { margin:0;padding:8px 12px;border-radius:9px;background:var(--wash);border:1px solid var(--line);font-size:13px;color:var(--muted); }
+.pb-offer-dialog { width:min(420px,calc(100vw - 24px)); }
+.pb-offer { display:flex;flex-direction:column;align-items:center;text-align:center;padding:30px 26px max(24px,env(safe-area-inset-bottom)); }
+.pb-offer-badge { display:grid;place-items:center;width:56px;height:56px;border-radius:50%;background:var(--wash);border:1px solid var(--line);color:var(--ink);margin-bottom:16px; }
+.pb-offer-badge svg { width:26px;height:26px; }
+.pb .pb-offer h2 { margin:0 0 10px;font:400 1.55rem/1.2 Georgia,'Times New Roman',serif;text-wrap:balance; }
+.pb-offer p { margin:0;max-width:34ch;line-height:1.55;text-wrap:pretty; }
+.pb-offer-actions { display:grid;gap:8px;width:100%;margin-top:24px; }
+.pb .pb-offer-actions button { width:100%;min-height:50px;touch-action:manipulation;-webkit-tap-highlight-color:transparent; }
+.pb .pb-offer-actions .pb-offer-later { background:none;border-color:transparent;color:var(--muted);font-weight:500; }
+.pb .pb-offer-actions .pb-offer-later:hover { background:var(--wash);border-color:transparent;color:var(--ink); }
+.pb .pb-offer .pb-offer-hint { margin-top:10px;font-size:13px;color:var(--muted); }
+@media (prefers-reduced-motion:no-preference) { .pb-offer-dialog[open] { animation:pb-offer-in 260ms cubic-bezier(.23,1,.32,1); } .pb-offer-dialog[open]::backdrop { animation:pb-offer-fade 260ms ease-out; } .pb .pb-offer-actions button { transition:transform 140ms cubic-bezier(.23,1,.32,1),background-color 140ms ease; } .pb .pb-offer-actions button:active:not(:disabled) { transform:scale(.97); } }
+@media (prefers-reduced-motion:no-preference) and (max-width:540px) { .pb-offer-dialog[open] { animation:pb-offer-up 420ms cubic-bezier(.32,.72,0,1); } }
+@media (prefers-reduced-motion:reduce) { .pb-offer-dialog[open],.pb-offer-dialog[open]::backdrop { animation:pb-offer-fade 160ms ease-out; } }
+@media (max-width:540px) { .pb-offer-dialog { width:100%; } }
+@keyframes pb-offer-in { from { opacity:0;transform:scale(.96); } }
+@keyframes pb-offer-up { from { transform:translateY(100%); } }
+@keyframes pb-offer-fade { from { opacity:0; } }
 .pb-privacy-head { display:flex;align-items:center;justify-content:space-between;gap:8px; }
 .pb .pb-privacy h2 { margin:0; }
 .pb .pb-privacy .pb-privacy-lang { min-height:44px;padding:6px 10px;border-color:transparent;background:none;color:var(--muted);font-size:13px;font-weight:500; }

@@ -41,3 +41,26 @@ test('owner offer is mounted in the guarded privacy UI and remembered before dis
   assert.match(ui, /canUnlock !== true\)[^\n]*panel\.hidden = true/);
   assert.match(ui, /update\(\) \{ if \(getBucket\(\)\.canUnlock !== true\) panel\.hidden = true;/);
 });
+
+test('offer copy does not claim staff or admins can see photos', () => {
+  for (const lang of ['en', 'ar']) {
+    for (const value of Object.values(words(lang)).flat()) {
+      if (typeof value === 'string') assert.doesNotMatch(value, /admins and staff can see/i);
+    }
+  }
+  assert.doesNotMatch(words('ar').removeWarn, /مسؤولو/);
+});
+
+test('offer markup includes the expected controls in order', async () => {
+  const ui = await readFile(new URL('../photo-bucket/album-privacy.js', import.meta.url), 'utf8');
+  const set = ui.indexOf('id="offerSet"'), later = ui.indexOf('id="offerLater"');
+  assert.ok(set >= 0 && later > set);
+  for (const id of ['offerSet', 'offerLater', 'offerTitle', 'offerBody', 'offerHint']) {
+    assert.ok(ui.includes(`id="${id}"`));
+  }
+});
+
+test('offer dialog respects reduced motion', async () => {
+  const css = await readFile(new URL('../photo-bucket/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[^{]*\{[^}]*\.pb-offer-dialog/s);
+});

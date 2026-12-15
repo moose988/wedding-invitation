@@ -32,7 +32,7 @@ Parameters:
   PhotoPurgeAlarmThreshold: { Type: Number, Default: 1000, Description: Guest photo purges in 5 minutes that raise the delete-volume alarm. }
   # Forgotten album code by email (and owner alert mails). OFF by default: the API answers 503 RESET_DISABLED and sends no
   # mail until this is "true", the link base is a plain https page, and SES is out of the sandbox with the domain verified.
-  # aws cloudformation deploy does not keep earlier parameter values, so deploys that should keep it on must pass it again.
+  # deploy.sh always passes this from FORGOT_CODE_ENABLED (default false), so run FORGOT_CODE_ENABLED=true ./deploy.sh to keep it on.
   ForgotCodeEnabled:
     Type: String
     Default: 'false'

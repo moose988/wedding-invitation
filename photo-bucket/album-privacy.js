@@ -3,13 +3,15 @@
 // Arabic text (the rest of the owner page is English only) and shares the language choice with the passcode screen.
 import { clock, pickLang } from './lock-screen.js';
 import { createCodePad } from './code-pad.js';
-import { lockErrorText, noticeText, words } from './album-lock-copy.js';
+import { lockErrorText, noticeText, words, shouldOfferCode, markOfferSeen } from './album-lock-copy.js';
 
 const LANG_KEY = 'photo-bucket:lang';
 const RELOAD_CODES = new Set(['CONFLICT', 'ALREADY_LOCKED', 'NOT_LOCKED', 'LOCK_CHANGED']);
 const STEPS = { set: ['new', 'confirm'], change: ['current', 'new', 'confirm'], remove: ['current'] };
 
-export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, onLockChange = () => {}, onDone = () => {} }) {
+export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, ownerUid = '', storage: suppliedStorage, onLockChange = () => {}, onDone = () => {} }) {
+  let storage = suppliedStorage;
+  if (storage === undefined) { try { storage = globalThis.localStorage; } catch { storage = null; } }
   let lang = pickLang(), flow = null, outTimer = null, noticeFailure = null;
   const panel = document.createElement('section'), banner = document.createElement('div'), dialog = document.createElement('dialog');
   panel.className = 'pb-panel pb-privacy'; panel.id = 'privacyPanel'; panel.setAttribute('aria-labelledby', 'privacyHeading');
@@ -20,19 +22,25 @@ export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, o
     <div class="pb-dialog-body"><p class="pb-code-step" id="codeStep"></p><p class="pb-code-warn" id="codeWarn" hidden></p><div id="codePadSlot"></div></div>
     <footer><button type="button" id="codeReload" hidden></button><button type="button" id="codeCancel"></button></footer>`;
   dialog.querySelector('#codePadSlot').append(pad.el);
-  panelSlot.append(panel); noticeSlot.append(banner); document.body.append(dialog);
+  const offer = document.createElement('dialog'); offer.className = 'pb-dialog pb-offer-dialog'; offer.id = 'codeOffer'; offer.setAttribute('aria-labelledby', 'offerTitle'); offer.setAttribute('aria-describedby', 'offerBody');
+  offer.innerHTML = '<header><h2 id="offerTitle"></h2></header><div class="pb-dialog-body"><p id="offerBody"></p><p class="pb-subtle" id="offerHint"></p></div><footer><button type="button" id="offerLater"></button><button type="button" class="pb-primary" id="offerSet"></button></footer>';
+  panelSlot.append(panel); noticeSlot.append(banner); document.body.append(dialog, offer);
   const q = (root, id) => root.querySelector('#' + id);
   const c = () => words(lang);
+  const paintOffer = () => { const t = c(); setDir(offer); q(offer, 'offerTitle').textContent = t.offerTitle; q(offer, 'offerBody').textContent = t.offerBody; q(offer, 'offerHint').textContent = t.offerHint; q(offer, 'offerLater').textContent = t.offerLater; q(offer, 'offerSet').textContent = t.set; };
   const setDir = node => { node.lang = lang; node.dir = lang === 'ar' ? 'rtl' : 'ltr'; };
 
   function paintPanel() {
+    if (getBucket().canUnlock !== true) { panel.hidden = true; return; }
+    panel.hidden = false;
     const b = getBucket(), t = c(), on = Boolean(b.locked);
     setDir(panel);
     panel.innerHTML = `<div class="pb-privacy-head"><h2 id="privacyHeading"></h2><button type="button" class="pb-privacy-lang" id="privacyLang"></button></div>
-      <p class="pb-privacy-status" data-on="${on}"><span class="pb-privacy-dot" aria-hidden="true"></span><span id="privacyStatus"></span></p>
+      <p class="pb-privacy-status" data-on="${on}"><span class="pb-privacy-dot" aria-hidden="true"></span><span id="privacyStatus"></span></p>${on ? '' : '<p class="pb-privacy-reminder" id="privacyReminder"></p>'}
       <p class="pb-privacy-intro" id="privacyIntro"></p><ul class="pb-privacy-points">${t.points.map(() => '<li></li>').join('')}</ul>
       <div class="pb-privacy-actions">${on ? '<button type="button" data-flow="change"></button><button type="button" class="pb-danger" data-flow="remove"></button>' : '<button type="button" class="pb-primary" data-flow="set"></button>'}</div>`;
     q(panel, 'privacyHeading').textContent = t.heading; q(panel, 'privacyStatus').textContent = on ? t.statusOn : t.statusOff;
+    if (!on) q(panel, 'privacyReminder').textContent = t.reminder;
     q(panel, 'privacyIntro').textContent = on ? t.introOn : t.introOff;
     panel.querySelectorAll('.pb-privacy-points li').forEach((li, i) => { li.textContent = t.points[i]; });
     panel.querySelectorAll('[data-flow]').forEach(btn => { btn.textContent = t[btn.dataset.flow]; });
@@ -137,6 +145,8 @@ export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, o
   dialog.addEventListener('keydown', event => { if (flow && !flow.busy) pad.handleKey(event); });
   dialog.addEventListener('cancel', event => { if (flow?.busy) event.preventDefault(); else { event.preventDefault(); closeFlow(); } });
   dialog.addEventListener('close', () => { clearInterval(outTimer); flow = null; pad.setDisabled(true); });
+  offer.addEventListener('click', event => { const btn = event.target.closest('button'); if (btn?.id === 'offerSet') { offer.close(); openFlow('set'); } else if (btn?.id === 'offerLater') { offer.close(); panel.querySelector('[data-flow="set"]')?.focus(); } });
+  offer.addEventListener('cancel', event => { event.preventDefault(); offer.close(); panel.querySelector('[data-flow="set"]')?.focus(); });
   banner.addEventListener('click', async event => {
     const btn = event.target.closest('#resetNoticeDismiss'); if (!btn || btn.disabled) return;
     const n = getBucket().resetNotice; if (!n) return;
@@ -149,9 +159,10 @@ export function mountAlbumPrivacy({ adapter, panelSlot, noticeSlot, getBucket, o
     finally { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   });
   paintPanel(); paintBanner();
+  if (storage && shouldOfferCode({ uid: ownerUid, bucket: getBucket(), storage }) && markOfferSeen({ uid: ownerUid, bucketId: getBucket().id, storage })) { paintOffer(); offer.showModal(); q(offer, 'offerSet').focus(); }
   return {
     // The owner page re-reads the bucket now and then; another owner may have set or removed the code meanwhile.
-    update() { if (!flow) paintPanel(); paintBanner(); },
-    destroy() { clearInterval(outTimer); panel.remove(); banner.remove(); dialog.remove(); },
+    update() { if (getBucket().canUnlock !== true) panel.hidden = true; if (offer.open && (getBucket().locked || getBucket().canUnlock !== true)) offer.close(); if (!flow) paintPanel(); paintBanner(); },
+    destroy() { clearInterval(outTimer); panel.remove(); banner.remove(); dialog.remove(); offer.remove(); },
   };
 }

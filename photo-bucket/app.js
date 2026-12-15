@@ -18,6 +18,7 @@ import { settleWithin } from './album-lock-copy.js';
 import { mountAlbumPrivacy } from './album-privacy.js';
 const app = document.getElementById('app'), mode = document.body.dataset.mode;
 const owner = mode !== 'guest';
+let ownerUid = '';
 let totalPhotos = null, nextCursor = null, firstPageIds = new Set(), extraPages = false, thumbQueue, tileObserver, adapter, bucket, queue, photos = [], filter = '', queueStates = new Map(), galleryUrls = [], viewerUrl, editor, refreshing = false, pendingRefresh = false, disposed = false, sortOrder = 'newest', viewerId = '';
 try { if (localStorage.getItem('photo-bucket:sort') === 'oldest') sortOrder = 'oldest'; } catch { /* storage blocked: default order */ }
 const jobUrls = new Map();
@@ -56,6 +57,7 @@ async function boot() {
     if (owner) {
       const { requireOwnerSession } = await import('./auth.js');
       const user = await requireOwnerSession(() => { disposed = true; revokeGallery(); app.replaceChildren(); document.querySelectorAll('dialog').forEach(d => d.close()); });
+      ownerUid = user.uid;
       adapter = guardLock(await createOwnerAdapter(user)); const id = new URLSearchParams(location.search).get('bucket');
       bucket = await adapter.get(validId(id));
       if (disposed) return;
@@ -115,7 +117,7 @@ let privacy = null;
 function mountPrivacy() {
   if (!online || !bucket.canUnlock || !adapter.setLock || privacy) return;
   privacy = mountAlbumPrivacy({
-    adapter, panelSlot: $('#privacySlot'), noticeSlot: $('#noticeSlot'), getBucket: () => bucket,
+    adapter, panelSlot: $('#privacySlot'), noticeSlot: $('#noticeSlot'), getBucket: () => bucket, ownerUid,
     onLockChange: locked => { if (locked) lockEpoch++; bucket = { ...bucket, locked }; }, onDone: text => message(text),
   });
 }

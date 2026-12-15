@@ -5,6 +5,7 @@ export const isolate = text => `\u2068${text}\u2069`;
 const COPY = {
   en: {
     heading: 'Album privacy', statusOff: 'Code is off', statusOn: 'Code is on', lang: 'العربية', langLabel: 'Switch to Arabic',
+    offerTitle: 'Keep this album private?', offerBody: 'Add a 4 digit code so only you and the other owners of this album can see the photos. It takes a few seconds.', offerLater: 'Not now', offerHint: 'You can add it any time in Album privacy.', reminder: 'No code yet. You can add one here any time.',
     introOff: 'Add a 4 digit code so only you and the other owners of this album can see the photos.',
     introOn: 'Your photos are private. Owners who were linked when the code was set can open the album with it.',
     points: [
@@ -75,6 +76,7 @@ const COPY = {
   },
   ar: {
     heading: 'خصوصية الألبوم', statusOff: 'الرمز غير مفعل', statusOn: 'الرمز مفعل', lang: 'English', langLabel: 'التبديل إلى الإنجليزية',
+    offerTitle: 'هل تريد إبقاء هذا الألبوم خاصا؟', offerBody: 'أضف رمزا من ⁨4⁩ أرقام حتى لا يرى الصور إلا أنت وباقي مالكي هذا الألبوم. يستغرق ذلك ثواني قليلة.', offerLater: 'ليس الآن', offerHint: 'يمكنك إضافته في أي وقت من خصوصية الألبوم.', reminder: 'لا يوجد رمز بعد. يمكنك إضافة رمز هنا في أي وقت.',
     introOff: 'أضف رمزا من \u20684\u2069 أرقام حتى لا يرى الصور إلا أنت وباقي مالكي هذا الألبوم.',
     introOn: 'صورك خاصة. يستطيع المالكون الذين كانوا مرتبطين بالألبوم عند وضع الرمز فتحه به.',
     points: [
@@ -141,6 +143,14 @@ const COPY = {
   },
 };
 export const words = lang => COPY[lang === 'ar' ? 'ar' : 'en'];
+export const offerKey = (uid, bucketId) => `photo-bucket:code-offer:v1:${uid}:${bucketId}`;
+export function shouldOfferCode({ uid, bucket, storage }) {
+  if (typeof uid !== 'string' || !uid || !bucket || bucket.canUnlock !== true || bucket.locked) return false;
+  try { return storage.getItem(offerKey(uid, bucket.id)) === null; } catch { return false; }
+}
+export function markOfferSeen({ uid, bucketId, storage }) {
+  try { storage.setItem(offerKey(uid, bucketId), '1'); return true; } catch { /* not remembered */ return false; }
+}
 
 // "15 minutes", "45 seconds", "2 hours": rounded up, so a wait is never shorter than said.
 export function waitText(seconds, lang) {

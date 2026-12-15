@@ -35,3 +35,9 @@ test("customer page uses the shared list, drops the promo, and failures stay sep
   assert.match(css, /min-height: 48px/); assert.match(css, /max-width: 480px/);
   assert.match(adapter, /'\/admin\/backups'/); assert.match(a, /platformBackups\(\)/);
 });
+
+test("bucket cards show only available photo counts", () => {
+  const card = photoCount => itemCardHtml(bucketItem({ id: "album", locked: true, photoCount }, ""));
+  for (const n of [0, 1, 17]) assert.ok(card(n).includes(`>${n} photo${n === 1 ? "" : "s"}<`));
+  for (const n of [undefined, null, -1, "3"]) assert.doesNotMatch(card(n), />\d+ photos?</);
+});

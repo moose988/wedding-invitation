@@ -309,14 +309,16 @@ test('switching keypad language translates the latest error after a wrong code',
   const { showPasscode } = await import('../photo-bucket/lock-screen.js');
   const doc = mockPage(t);
   let failure = { code: 'WRONG_CODE', triesLeft: 3 };
-  void showPasscode({ unlock: async () => { throw failure; } });
+  void showPasscode({ photoCount: 17, unlock: async () => { throw failure; } });
   const screen = doc.body.firstChild;
+  assert.match(screen.querySelector('#lockHint').textContent, /17.*صورة/);
   for (const error of [failure, { code: 'BUSY' }]) {
     failure = error;
     for (const key of '1234') screen.click({ target: { closest: () => ({ dataset: { digit: key } }) } });
     await Promise.resolve();
   }
   screen.click({ target: screen.querySelector('#lockLang') });
+  assert.match(screen.querySelector('#lockHint').textContent, /17 photos in this album/);
   assert.equal(screen.querySelector('#lockMsg').textContent, copy.lockErrorText(failure, 'en'));
 });
 

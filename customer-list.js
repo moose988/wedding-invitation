@@ -24,14 +24,16 @@ export function sortCustomerItems(items, now = Date.now()) {
 }
 
 export const eventItem = (w, { name, dateText, ms }) => ({ kind: "event", id: w.id, name, typeLabel: "Invitation", dateText, ms, seatingOnly: w.seatingOnly === true });
-export const bucketItem = (b, dateText) => ({ kind: "bucket", id: b.id, name: b.name || "Photo Bucket", typeLabel: "Photo Bucket", dateText, ms: dayMs(b.date) });
+export const bucketItem = (b, dateText) => ({ kind: "bucket", photoCount: b.photoCount, id: b.id, name: b.name || "Photo Bucket", typeLabel: "Photo Bucket", dateText, ms: dayMs(b.date) });
 
 export function itemCardHtml(item) {
   const id = esc(item.id), name = esc(item.name);
+  const n = item.photoCount;
+  const count = Number.isSafeInteger(n) && n >= 0 ? `<span class="customer-item__date" dir="ltr">${esc(n)} photo${n === 1 ? "" : "s"}</span>` : "";
   const action = item.kind === "bucket"
     ? `<a class="primary-button customer-item__action" href="./photo-bucket-manage.html?bucket=${encodeURIComponent(item.id)}">Open photos<span class="sr-only"> for ${name}</span></a>`
     : `<button class="primary-button customer-item__action" data-action="open" data-id="${id}" type="button">${item.seatingOnly ? "Open seating" : "Open event"}<span class="sr-only"> ${name}</span></button>`;
-  return `<article class="customer-item customer-item--${item.kind}"><div class="customer-item__top"><span class="customer-item__type">${esc(item.typeLabel)}</span><span class="customer-item__date">${esc(item.dateText || "Date to be set")}</span></div><h2 class="customer-item__name" dir="auto">${name}</h2>${action}</article>`;
+  return `<article class="customer-item customer-item--${item.kind}"><div class="customer-item__top"><span class="customer-item__type">${esc(item.typeLabel)}</span><span class="customer-item__date">${esc(item.dateText || "Date to be set")}</span></div><h2 class="customer-item__name" dir="auto">${name}</h2>${count}${action}</article>`;
 }
 
 // problems: [{ text, retry }] where retry is a data attribute value for a Try again button.

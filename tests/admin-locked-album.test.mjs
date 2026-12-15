@@ -7,7 +7,7 @@ import { esc, timeText } from "../admin-api.js";
 const source = readFileSync(new URL("../admin-workspace.js", import.meta.url), "utf8");
 const photo = { photoId: "privateNumber", name: "privateFile", deletedId: "privateRecord" };
 
-async function workspace(locked, restoreAllDeleted, demo = false) {
+async function workspace(locked, restoreAllDeleted, demo = false, deletedCount = async () => ({ deleted: 2, restorable: 1 })) {
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -20,7 +20,7 @@ async function workspace(locked, restoreAllDeleted, demo = false) {
   }
   node("bucketFilter").value = "all";
   let reads = 0;
-  const adapter = { restoreAllDeleted, deleted: async () => { reads++; return [photo]; } };
+  const adapter = { deletedCount, restoreAllDeleted, deleted: async () => { reads++; return [photo]; } };
   const bucket = { id: "album", name: "Wedding", demo, locked };
   const window = node("window"), timers = new Set();
   const document = { ...node("document"), visibilityState: "visible", getElementById: node, querySelector: () => null, createElement: () => node("dialog"), body: { append() {} } };
@@ -41,6 +41,29 @@ test("locked cards explain privacy and deleted photos never load or render", asy
   await node("restoreConfirm").click();
   assert.equal(reads(), 0);
   assert.doesNotMatch(html(), /private|File number/);
+});
+
+test("bucket cards omit invalid counts and use singular photo", () => {
+  function render(photoCount) {
+    const nodes = new Map();
+    function node(id) {
+      if (!nodes.has(id)) nodes.set(id, { value: "", innerHTML: "", textContent: "" });
+      return nodes.get(id);
+    }
+    node("bucketFilter").value = "all";
+    node("bucketFilter").options = [{}, {}, {}];
+    const bucket = { id: "a", name: "Event", usedBytes: 5, limitGb: 1, photoCount };
+    runInNewContext(source.replace(/^import .*$/gm, "").replace(/^export /gm, "") +
+      "\nctx = { user: {} }; buckets.rows = [bucket]; renderBuckets();",
+      { document: { getElementById: node, querySelector: () => null }, window: {}, bucket, esc, timeText, bucketOverdue: () => false });
+    const usage = node("bucketList").innerHTML.match(/<p class="admin-meta">0 MB of 1 GB([^<]*)<\/p>/);
+    assert.ok(usage, "Expected a bucket card with storage usage");
+    return usage[1].trim();
+  }
+  assert.equal(render(1), "· 1 photo");
+  assert.equal(render(undefined), "");
+  assert.equal(render(-1), "");
+  assert.equal(render(2), "· 2 photos");
 });
 
 test("unlocked demos retain individual restore and refresh after bulk restore", async () => {
@@ -82,7 +105,7 @@ test("frozen bucket explains how to resume", async () => {
   assert.equal(node("restoreAll").disabled, false);
 });
 
-async function openAdmin({ demo, locked, code, mode = "owner" }) {
+async function openAdmin({ demo, locked, code, mode = "owner", showPasscode }) {
   const app = { innerHTML: "", setAttribute() {} };
   const fields = {};
   const document = {
@@ -95,11 +118,11 @@ async function openAdmin({ demo, locked, code, mode = "owner" }) {
     .replace("void boot();", "bindCommon = bindViewer = bindSort = bindOwner = mountPrivacy = renderShare = () => {}; boot();");
   let requests = 0;
   await runInNewContext(script, {
-    document, online: true, api: { onBusy() {} }, auth: { requireOwnerSession: async () => ({}) },
+    document, showPasscode: options => showPasscode(options, requests), online: true, api: { onBusy() {} }, auth: { requireOwnerSession: async () => ({}) },
     URLSearchParams, location: { search: "?bucket=album" }, validId: String, setInterval() {},
     h: esc, dateLabel: String, friendlyError: String, skeleton: { tiles: () => "" }, THEMES: [],
     createOwnerAdapter: async () => ({
-      unlock() {}, get: async id => ({ id, name: "Wedding", canAdmin: true, demo, locked, photoCount: 17, canUnlock: false }),
+      unlock() {}, hasUnlock: () => false, get: async id => ({ id, name: "Wedding", canAdmin: !showPasscode, demo, locked, photoCount: 17, canUnlock: Boolean(showPasscode) }),
       photosPage: async () => { requests++; throw { status: code === "ALBUM_LOCKED" ? 423 : 403, code }; }
     })
   });
@@ -110,7 +133,7 @@ test("staff see only settings and counts on direct customer links", async () => 
   for (const locked of [true, false]) for (const mode of ["owner", "poster"]) {
     const { app, requests, document } = await openAdmin({ locked, mode });
     assert.equal(requests, 0);
-    assert.equal(document.querySelector("#staffCount").textContent, "17 photos");
+    assert.equal(document.querySelector("#staffCount").textContent, "17 photos in this album");
     assert.match(app.innerHTML, /id="detailsForm"/);
     assert.match(app.innerHTML, /name="theme"/);
     assert.doesNotMatch(app.innerHTML, /gallery|qrSlot|zipButton|viewer|guestLink|downloadPoster|type="file"/i);
@@ -315,4 +338,34 @@ test("a demo pause response reporting a lock clears the gallery even while QR cr
   await pending;
   assert.ok(document.querySelector("#adminLocked"));
   assert.equal(urls.size, 0);
+});
+
+test("blind counts refresh after a locked restore and disable an empty album", async () => {
+  let deleted = 1;
+  const { node, html, reads } = await workspace(true, async () => {
+    deleted = 0;
+    return { restored: 1, skipped: 0 };
+  }, false, async () => ({ ...photo, deleted, restorable: deleted }));
+  assert.equal(node("deletedStatus").textContent, "1 deleted photo. 1 can be brought back.");
+  node("restoreAll").click();
+  await node("restoreConfirm").click();
+  assert.equal(node("deletedStatus").textContent, "No deleted photos to bring back.");
+  assert.equal(node("restoreAll").disabled, true);
+  assert.equal(reads(), 0);
+  assert.doesNotMatch(html(), /private/);
+});
+
+test("locked demo staff see the bucket count without a photo request", async () => {
+  const { app, requests } = await openAdmin({ demo: true, locked: true });
+  assert.equal(requests, 0);
+  assert.match(app.innerHTML, /17 photos in this album/);
+});
+
+test("the locked owner keypad receives the bucket count before any photo request", async () => {
+  const shown = Promise.withResolvers();
+  const pending = openAdmin({ locked: true, showPasscode: (options, requests) => {
+    shown.resolve([options.photoCount, requests]);
+    return new Promise(() => {});
+  } });
+  assert.deepEqual(await Promise.race([shown.promise, pending]), [17, 0]);
 });

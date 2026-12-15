@@ -30,7 +30,7 @@ const spokenTime = (seconds, lang) => { const m = Math.floor(seconds / 60), s = 
 // requestReset() asks the backend to email a reset link and resolves with { sentTo }. lockedOutUntil may be a number or a
 // promise: the keypad shows at once and a lockout that arrives within 3 s is applied then, so a slow check never blocks it.
 // Resolves with true after the screen is gone.
-export function showPasscode({ unlock, requestReset, lockedOutUntil = 0, root = document.getElementById('app') } = {}) {
+export function showPasscode({ photoCount, unlock, requestReset, lockedOutUntil = 0, root = document.getElementById('app') } = {}) {
   return new Promise(resolve => {
     const lateLockout = lockedOutUntil && typeof lockedOutUntil.then === 'function' ? lockedOutUntil : null;
     let lang = pickLang(), digits = [], busy = false, outUntil = !lateLockout && Number(lockedOutUntil) > Date.now() ? Number(lockedOutUntil) : 0, timer = null, lastError = null, forgot = null, sending = false;
@@ -51,7 +51,10 @@ export function showPasscode({ unlock, requestReset, lockedOutUntil = 0, root = 
     function paintText() {
       const c = t();
       screen.lang = lang; screen.dir = lang === 'ar' ? 'rtl' : 'ltr';
-      $('lockTitle').textContent = c.title; $('lockHint').textContent = c.hint;
+      $('lockTitle').textContent = c.title;
+      const count = lang === 'ar' ? `${isolate(photoCount)} صورة في هذا الألبوم`
+        : `${photoCount} photo${photoCount === 1 ? '' : 's'} in this album`;
+      $('lockHint').textContent = Number.isSafeInteger(photoCount) && photoCount >= 0 ? count : c.hint;
       screen.querySelectorAll('[data-digit]').forEach(b => b.setAttribute('aria-label', c.key(b.dataset.digit)));
       $('lockDel').setAttribute('aria-label', c.del); $('forgotCodeButton').textContent = c.forgot;
       $('forgotCodeButton').hidden = !requestReset || Boolean(forgot);

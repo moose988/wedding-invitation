@@ -98,6 +98,7 @@ let lockPromise = null;
 // "Forgot code?" emails a reset link; the screen itself reacts to RESET_DISABLED and RESET_RATE_LIMITED.
 function requestUnlock(lockedOutUntil) {
   lockPromise ||= showPasscode({
+    photoCount: bucket.photoCount,
     unlock: code => adapter.unlock(bucket.id, code),
     requestReset: adapter.resetRequest ? () => adapter.resetRequest(bucket.id) : undefined,
     lockedOutUntil: typeof lockedOutUntil?.then === 'function' ? settleWithin(lockedOutUntil, 3000, 0) : lockedOutUntil,
@@ -141,6 +142,10 @@ function guardLock(base) {
   return guarded;
 }
 let lockEpoch = 0, adminLockedView = false;
+function albumCount() {
+  const n = bucket.photoCount;
+  return Number.isSafeInteger(n) && n >= 0 ? `${n} photo${n === 1 ? '' : 's'} in this album` : '';
+}
 function showAdminLocked(staffDenied = false) {
   if (disposed) return;
   photos = [];
@@ -149,10 +154,11 @@ function showAdminLocked(staffDenied = false) {
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   app.setAttribute('aria-busy', 'false');
   if (staffDenied) {
-    app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><p>${staffNotice}</p></div>`;
+    const count = Number.isSafeInteger(bucket.photoCount) && bucket.photoCount >= 0 ? bucket.photoCount : null;
+    app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><p lang="en">${h(albumCount())}</p>${count === null ? '' : `<p lang="ar" dir="rtl"><bdi>${count}</bdi> صورة في هذا الألبوم</p>`}<p>${staffNotice}</p></div>`;
     return;
   }
-  app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><h1 dir="auto">${h(bucket.name)}</h1><strong lang="en">Locked by owner</strong><p lang="en">The owner of this album protects it with a private code. Only the owner can unlock it, so photos are not shown here. Ask the owner to open the album if you need access.</p><strong lang="ar" dir="rtl">الألبوم مقفل من قبل المالك</strong><p lang="ar" dir="rtl">يحمي مالك هذا الألبوم الصور برمز خاص. المالك وحده يستطيع فتحه، لذلك لا تظهر الصور هنا. اطلب من المالك فتح الألبوم إذا احتجت إلى الوصول.</p></div>`;
+  app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><p lang="en">${h(albumCount())}</p><h1 dir="auto">${h(bucket.name)}</h1><strong lang="en">Locked by owner</strong><p lang="en">The owner of this album protects it with a private code. Only the owner can unlock it, so photos are not shown here. Ask the owner to open the album if you need access.</p><strong lang="ar" dir="rtl">الألبوم مقفل من قبل المالك</strong><p lang="ar" dir="rtl">يحمي مالك هذا الألبوم الصور برمز خاص. المالك وحده يستطيع فتحه، لذلك لا تظهر الصور هنا. اطلب من المالك فتح الألبوم إذا احتجت إلى الوصول.</p></div>`;
 }
 function hideGalleryForLock() {
   if (disposed) return;
@@ -685,7 +691,7 @@ function bindOwner() {
 function syncDetails() {
   $('#eventName').textContent = bucket.name; $('#eventMeta').innerHTML = meta(); $('#pauseNotice').hidden = !bucket.paused;
   if (owner) { $('#pauseButton').textContent = bucket.paused ? 'Resume uploads' : 'Pause uploads'; paintUsage(); }
-  if ($('#staffCount')) $('#staffCount').textContent = `${bucket.photoCount} photos`;
+  if ($('#staffCount')) $('#staffCount').textContent = albumCount();
   if (owner && $('#frozenNotice')) $('#frozenNotice').hidden = !bucket.frozen;
   if (owner && $('#freezeButton')) $('#freezeButton').textContent = bucket.frozen ? 'Resume everything' : 'Pause everything';
   privacy?.update();

@@ -112,7 +112,8 @@ function renderBuckets() {
     const badges = [
       b.locked ? `<span class="status-badge status-badge--locked">Locked by owner</span><span class="admin-meta album-lock-note">The owner turned on an album code. Photos are hidden from QD staff.</span>` : "",
       overdue ? `<span class="status-badge status-badge--overdue">Overdue: over 48 hours past the event</span>` : "", b.demo ? `<span class="status-badge status-badge--demo">Demo</span>` : "", b.status === "deleting" ? `<span class="status-badge status-badge--deleting">Deleting</span>` : "", b.frozen ? `<span class="status-badge">Frozen</span>` : "", b.paused ? `<span class="status-badge">Paused</span>` : ""].join("");
-    const usage = Number.isFinite(b.usedBytes) ? `${bytesText(b.usedBytes)} of ${b.limitGb ?? "?"} GB · ${b.photoCount ?? 0} photos` : "";
+    const photoCount = Number.isSafeInteger(b.photoCount) && b.photoCount >= 0 ? `${b.photoCount} ${b.photoCount === 1 ? "photo" : "photos"}` : "";
+    const usage = Number.isFinite(b.usedBytes) ? `${bytesText(b.usedBytes)} of ${b.limitGb ?? "?"} GB${photoCount ? ` · ${photoCount}` : ""}` : photoCount;
     const expiry = b.demo && b.expiresAt ? `<span class="countdown" data-expires="${esc(b.expiresAt)}">${esc(formatCountdown(b.expiresAt))}</span>` : "";
     return `<article class="wedding-card${overdue ? " wedding-card--overdue" : ""}"><div class="card-head"><div><h3 dir="auto">${esc(b.name || "Untitled bucket")}</h3><span class="category-badge">Photo Bucket</span></div></div><div class="admin-badges">${badges}</div><p class="admin-meta">${esc(b.date || "No date")} · ${esc(b.location || "No location")}</p><p class="admin-meta">${esc(usage)} ${expiry}</p>${b.demo ? "" : backupLine(b.id)}
       <div class="card-actions admin-actions"><a class="open-button primary-button" href="./photo-bucket-manage.html?bucket=${encodeURIComponent(b.id)}">${b.demo === true ? "Manage photos" : "Settings"}</a><button class="secondary-button" data-bucket-action="customers" data-id="${id}" type="button">Customers</button><button class="secondary-button" data-bucket-action="deleted" data-id="${id}" type="button">Deleted photos</button>${b.demo ? "" : `<button class="secondary-button" data-bucket-action="redrive" data-id="${id}" type="button" ${buckets.retrying.has(b.id) || !(buckets.backups.get(b.id)?.failed || buckets.backups.get(b.id)?.pending) ? "disabled" : ""} title="Retries failed backups and any stuck as pending">${buckets.retrying.has(b.id) ? "Retrying backups…" : "Retry backups"}</button>`}<button class="secondary-button danger-text" data-bucket-action="delete" data-id="${id}" type="button">Delete bucket</button></div></article>`;
@@ -202,7 +203,7 @@ const RESTORE_NOTES = { BACKUP_NOT_READY: "The backup is still being made. Try a
 let stopDeletedChecks;
 async function openDeletedPhotos(bucket) {
   stopDeletedChecks?.();
-  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">Restoring puts the photo back using its saved <strong>quality 80 backup copy</strong>, not the original file. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus"></p>
+  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">${bucket.demo === true ? "" : "Photo names are never shown to QD staff. "}Restoring puts photos back into the event without downloading them. Each photo uses its saved <strong>quality 80 backup copy</strong>, not the original file. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus"></p>
     <button class="primary-button" type="button" id="restoreAll">Restore all deleted photos</button>
     <div id="restorePrompt" hidden>
       <p>Restore all deleted photos? Photos that cannot come back are skipped.</p>
@@ -256,14 +257,26 @@ async function openDeletedPhotos(bucket) {
     list.innerHTML = "";
     status.textContent = "This album is locked by its owner, so deleted photos cannot be listed. You can still bring them all back.";
   }
+  let nothingToRestore = false;
   async function refresh() {
     if (!active()) return;
+    const request = ++generation;
     if (bucket.demo !== true) {
       list.innerHTML = "";
-      status.textContent = "Photo names are never shown to QD staff. You can bring back all deleted photos at once.";
+      status.textContent = "Counting deleted photos…";
+      try {
+        const { deleted, restorable, partial } = await (await createOwnerAdapter(ctx.user)).deletedCount(bucket.id);
+        if (!active() || request !== generation) return;
+        nothingToRestore = !partial && restorable === 0;
+        status.textContent = !partial && deleted === 0 ? "No deleted photos to bring back."
+          : `${partial ? "Partial count. " : ""}${deleted} deleted photo${deleted === 1 ? "" : "s"}. ${restorable} can be brought back.`;
+      } catch (error) {
+        if (!active() || request !== generation) return;
+        nothingToRestore = error?.code === "BUCKET_FROZEN";
+        status.textContent = nothingToRestore ? paused : "Could not count deleted photos.";
+      }
       return;
     }
-    const request = ++generation;
     if (bucket.locked) return showLocked();
     status.textContent = "Loading deleted photos…";
     list.innerHTML = skeleton.rows(3, "Loading deleted photos…");
@@ -317,15 +330,16 @@ async function openDeletedPhotos(bucket) {
       progress.textContent = `${counts()}. ${message}`;
       restore.textContent = "Resume restore";
     } finally {
-      if (!bucket.locked) await refresh();
-      restore.disabled = list.inert = false;
+      if (bucket.demo !== true || !bucket.locked) await refresh();
+      list.inert = false;
+      restore.disabled = nothingToRestore;
     }
   });
 
   restore.disabled = true;
   await refresh();
   if (!active()) return;
-  restore.disabled = false;
+  restore.disabled = nothingToRestore;
   if (bucket.demo !== true) return;
   list.addEventListener("click", async click => {
     const button = click.target.closest("[data-restore]"); if (!button) return;

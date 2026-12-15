@@ -143,7 +143,8 @@ export class FakeDynamo {
   }
   query(input) {
     const ctx = context(input), matches = parseCondition(input.KeyConditionExpression, ctx);
-    for (const token of tokenize(input.ProjectionExpression || '')) if (token.startsWith('#')) name(token, ctx);
+    const filter = input.FilterExpression ? parseCondition(input.FilterExpression, ctx) : null;
+    const projection = input.ProjectionExpression?.split(',').map(token => name(token.trim(), ctx));
     closeContext(ctx);
     const field = input.IndexName ? `gsi${input.IndexName.slice(3)}sk` : 'sk';
     const hash = input.IndexName ? `gsi${input.IndexName.slice(3)}pk` : 'pk';
@@ -157,8 +158,21 @@ export class FakeDynamo {
     const limited = input.Limit ? rows.slice(0, input.Limit) : rows;
     const last = input.Limit && limited.length === input.Limit ? limited.at(-1) : null;
     const lek = last ? (input.IndexName ? { [hash]: last[hash], [field]: last[field], pk: last.pk, sk: last.sk } : { pk: last.pk, sk: last.sk }) : undefined;
-    if (input.Select === 'COUNT') return { Count: limited.length, LastEvaluatedKey: lek };
-    return { Items: limited.map(copy), LastEvaluatedKey: lek };
+    const matching = filter ? limited.filter(filter) : limited;
+    if (input.Select === 'COUNT') return { Count: matching.length, LastEvaluatedKey: lek };
+    const Items = matching.map(item => {
+      if (!projection) return copy(item);
+      const projected = {};
+      for (const path of projection) {
+        const fieldValue = at(item, path);
+        if (fieldValue === undefined) continue;
+        let target = projected;
+        for (const key of path.slice(0, -1)) target = target[key] ??= {};
+        target[path.at(-1)] = structuredClone(fieldValue);
+      }
+      return projected;
+    });
+    return { Items, LastEvaluatedKey: lek };
   }
 }
 

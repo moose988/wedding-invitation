@@ -436,6 +436,19 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
 
   async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
+    // Blind admin operations bypass the photo gates, but still pass the freeze check in loadFor.
+    if (method === 'GET' && rest === '/deleted/count') {
+      needAdmin(a);
+      const started = now();
+      let deleted = 0, restorable = 0, cursor;
+      do {
+        const page = await store.deletedCounts(bid, cursor);
+        deleted += page.deleted;
+        restorable += page.restorable;
+        cursor = page.nextCursor;
+      } while (cursor && now() - started < RESTORE_ALL_MS);
+      return reply(200, { deleted, restorable, ...(cursor ? { partial: true } : {}) });
+    }
     // Staff can restore in bulk, but only sales demos allow individual photo access.
     if (a.role === 'owner' && a.isAdmin && meta.demo !== true &&
         (LOCKED_ROUTE.test(rest) || rest === '/uploads') && rest !== RESTORE_ALL) {

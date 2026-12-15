@@ -319,6 +319,21 @@ test('redrive cursors are opaque: no photo ids or times, and bound to the bucket
   const plain = Buffer.from(JSON.stringify({ gsi2sk: 'pending#1#x', sk: 'PHOTO#x' })).toString('base64url');
   assert.equal((await h.call('POST', `/b/${id}/backups/redrive`, { token: 'admin-token', body: { cursor: plain } })).body.code, 'INVALID_CURSOR', 'a store cursor is refused');
 });
+test('deleted count is admin only, even while locked, and refused while frozen', async () => {
+  const h = lockHarness(), id = (await h.createBucket({ owners: [CUSTOMER] })).body.id;
+  const count = token => h.call('GET', `/b/${id}/deleted/count`, { token });
+  const guest = (await h.call('POST', `/b/${id}/guest`)).body;
+  for (const locked of [false, true]) {
+    if (locked) assert.equal((await h.call('POST', `/b/${id}/lock`, { token: 'customer-token', body: { code: '2468' } })).status, 200);
+    const result = await count('admin-token');
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { deleted: 0, restorable: 0 });
+    for (const token of ['customer-token', guest.token]) assert.equal((await count(token)).status, 403);
+  }
+  await h.call('POST', `/b/${id}/freeze`, { token: 'admin-token', body: { frozen: true } });
+  assert.equal((await count('admin-token')).body.code, 'BUCKET_FROZEN');
+});
+
 test('restore-all: an admin brings back every deleted photo while locked, sees only counts, and a repeat restores nothing', async () => {
   const h = lockHarness(), { id, guest } = await lockedBucket(h, '2468'), key = (await unlock(h, id, '2468')).body.unlockToken;
   const shots = []; for (let i = 0; i < 55; i++) shots.push(await photo(h, id, guest, `x${i}`));
@@ -326,6 +341,8 @@ test('restore-all: an admin brings back every deleted photo while locked, sees o
   for (const s of shots) assert.equal((await h.call('DELETE', `/b/${id}/photos/${s.deletedId.split('.')[0]}`, { token: 'customer-token', unlock: key })).status, 204);
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'customer-token', body: {} })).body.code, 'ADMIN_ONLY');
   assert.equal((await h.call('POST', `/b/${id}/deleted/restore-all`, { token: guest.token, body: {} })).status, 403);
+  const count = async () => (await h.call('GET', `/b/${id}/deleted/count`, { token: 'admin-token' })).body;
+  assert.deepEqual(await count(), { deleted: 55, restorable: 53 });
   let restored = 0, skipped = 0, cursor, calls = 0;
   do {
     const r = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: cursor ? { cursor } : {} });
@@ -337,6 +354,7 @@ test('restore-all: an admin brings back every deleted photo while locked, sees o
   } while (cursor);
   assert.deepEqual([restored, skipped, calls], [53, 2, 2], 'two still wait for their backup (BACKUP_NOT_READY)');
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'customer-token', unlock: key, query: { limit: '200' } })).body.items.length, 53);
+  assert.deepEqual(await count(), { deleted: 2, restorable: 0 });
   // A repeat brings nothing back twice.
   const again = await h.call('POST', `/b/${id}/deleted/restore-all`, { token: 'admin-token', body: {} });
   assert.deepEqual([again.body.restored, again.body.skipped], [0, 50]);
@@ -792,4 +810,19 @@ test('staff have counts and blind restore only on customer albums with or withou
     assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token', unlock: token })).status, 204);
     assert.deepEqual((await h.call('POST', `/b/${id}/deleted/restore-all`, admin)).body, { restored: 1, skipped: 0, nextCursor: null });
   }
+});
+
+test('deleted count stops at the time budget without exposing the continuation key', async () => {
+  const h = lockHarness(), id = (await h.createBucket({ owners: [CUSTOMER] })).body.id;
+  let calls = 0;
+  h.store.deletedCounts = async (bid, cursor) => {
+    assert.equal(bid, id);
+    assert.equal(cursor, calls ? 'internal' : undefined);
+    calls++;
+    h.tick(11000);
+    return { deleted: 5, restorable: 3, nextCursor: 'internal' };
+  };
+  const result = await h.call('GET', `/b/${id}/deleted/count`, { token: 'admin-token' });
+  assert.deepEqual(result.body, { deleted: 10, restorable: 6, partial: true });
+  assert.equal(calls, 2);
 });

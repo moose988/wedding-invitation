@@ -321,6 +321,17 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       const Item = { ...deletedKey(id, deletedId), ...rest, deletedId, actorUid: actor.uid, actorRole: actor.isAdmin ? 'admin' : 'owner', deletedAt: stamp, ...(earlier?.length ? { earlier } : {}), ...unbackedKeys(id, photo) };
       return withShard(id, shards, { delta: 0 - photo.bytes, photos: -1 }, [{ Delete: removeLive(photo) }, { Put: { TableName: table, Item } }]);
     },
+    async deletedCounts(id, cursor) {
+      const filter = 'attribute_not_exists(#restoredAt)';
+      const page = await send(new QueryCommand({
+          TableName: table, KeyConditionExpression: '#pk = :p AND begins_with(#sk, :s)',
+          FilterExpression: filter, ProjectionExpression: '#backupState', ExpressionAttributeNames: names('#pk #sk #backupState', filter),
+          ExpressionAttributeValues: { ':p': pk(id), ':s': 'DELETED#' },
+          ConsistentRead: true, ExclusiveStartKey: cursor, Limit: 500,
+        }));
+      const items = page.Items || [];
+      return { deleted: items.length, restorable: items.filter(item => item.backupState === 'done').length, nextCursor: page.LastEvaluatedKey };
+    },
     async listDeleted(id, { limit, cursor }) {
       const page = await query({ keyExpr: '#pk = :p AND begins_with(#sk, :s)', values: { ':p': pk(id), ':s': 'DELETED#' }, limit, cursor, fixed: { pk: pk(id) }, allowed: ['sk'], check: k => k.sk.startsWith('DELETED#'), consistent: true });
       return { items: page.items.map(strip), nextCursor: page.nextCursor };

@@ -1,7 +1,8 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { purgeSongFiles } from './files.mjs';
 import { HttpError, LIMITS, LOCK, SONG_MAX_BYTES, assertPhotoHeader, checkCode, hashCode, lockoutMs, openCursor, sealCursor, signUnlockToken, validCode, verifyUnlockToken, cleanGuestName, hasJpegEnd, id3Skip, looksLikeMp3, songKey, songUploadKey, validEventId, cleanDetails, newBucketId, objectKeys, signGuestToken, validBucketId, validId, validUid, verifyGuestToken } from './lib.mjs';
 import { BUCKET_SIZES_GB, DEFAULT_DEMO_EXPIRY_HOURS, DEMO_EXPIRY_HOURS, DEMO_SIZE_GB, bytesForGb, isAllowedSize, overdueInfo } from './sizes.mjs';
+import { lockoutEmail, maskEmail, ownerAddedEmail, resetEmail, resetLink, validLinkBase } from './mail.mjs';
 import { DEMO_SHARDS, SHARDS, lockHolders } from './store.mjs';
 
 const reply = (statusCode, body, headers = {}) => ({ statusCode, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }, body: body === undefined ? '' : JSON.stringify(body) });
@@ -32,8 +33,20 @@ const ADMIN_ROUTE = /^(?:GET |PUT \/size|DELETE |POST \/freeze|POST \/owners|DEL
 // thumbnail URLs, owner deletes, deleted-photo lists and restores. Guests are never asked. Restore-all is the exception:
 // an admin can always bring every deleted photo back, and it answers with counts only.
 const LOCKED_ROUTE = /^\/(?:photos|deleted)(?:\/|$)/, RESTORE_ALL = '/deleted/restore-all', RESTORE_ALL_MS = 20 * 1000; // the API times out at 29 s
+// Forgotten album code. A link lasts 30 minutes: long enough to find the email on another device, short enough that a
+// mailbox read later (shared device, forwarded mail) rarely holds a live one. At most 3 links an hour per bucket. A request
+// always takes at least floorMs, so how long it took says nothing about whether a mail went out. Alerts: one per kind per
+// bucket an hour. The reset notice shows for 30 days.
+const RESET = Object.freeze({ linkMs: 30 * 60 * 1000, sendsPerHour: 3, hourMs: 60 * 60 * 1000, floorMs: 1500, noticeMs: 30 * 24 * 3600 * 1000, alertMs: 60 * 60 * 1000 });
+const RESET_TOKEN = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
+// Only a hash is stored, domain separated and bound to the bucket, so a stored hash copied to another bucket is useless.
+const resetHash = (bucketId, token) => createHash('sha256').update(`album-reset-v1:${bucketId}:${token}`).digest('hex');
 
-export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000 }) {
+export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secret, adminUids = [], now = Date.now, mintPerBucket = 1200, mintPerIp = 1000, sendMail = null, forgotCode = {}, sleep = ms => new Promise(r => setTimeout(r, ms)), monotonic = () => performance.now() }) {
+  // Email reset and owner alerts are off unless switched on AND a mailer and a plain https link base are configured. Off
+  // fails closed: the reset routes answer 503 RESET_DISABLED and no alert is sent.
+  const mailOn = Boolean(forgotCode.enabled) && typeof sendMail === 'function' && validLinkBase(forgotCode.linkBase);
+  if (forgotCode.enabled && !mailOn) console.error(JSON.stringify({ forgotCodeDisabled: true, reason: typeof sendMail === 'function' ? 'RESET_LINK_BASE must be a plain https URL' : 'no mailer' }));
   async function authenticate(headers) {
     const header = headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
@@ -65,7 +78,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       ...publicMeta(m), usedBytes: c.usedBytes, limitBytes: m.limitBytes, limitGb: m.limitGb, photoCount: c.photoCount, backupBytes: c.backupBytes, frozen: Boolean(m.frozen), showUploaderNames: namesShown(m), expired: expired(m), canFreeze: Boolean(a.isAdmin), canAdmin: Boolean(a.isAdmin),
       locked: Boolean(m.lock), lockedOutUntil, // the caller's own lockout only; never the hash, email, reset or anyone else's tries
       canUnlock: mayUseCode(a, m), // keypad, or "Locked by owner"
-      ...(a.isAdmin ? { owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : {}),
+      ...(a.isAdmin ? { owners: m.owners || [], createdBy: m.createdBy, status: m.status, ...(m.demo ? { overdue: false, overdueAt: null } : overdueInfo(m.date, now())) } : { resetNotice: noticeFor(a, m) }),
     };
   };
   // The bucket's own rules, applied after we know who is asking. Order matters: strangers learn nothing about its state.
@@ -249,8 +262,8 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   }
   // Spends one of the caller's tries, then checks the code against the hash that try was spent on. Returns the spent try
   // (lock, entry) when right, so it can be given back.
-  async function proveCode(a, bid, code) {
-    let spent;
+  async function proveCode(a, meta, code) {
+    const bid = meta.bucketId; let spent;
     try { spent = await store.spendLockTry(bid, a.uid, tryRules()); }
     catch (error) {
       if (error.reason === 'unlocked') throw notLocked();
@@ -259,7 +272,12 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       throw error;
     }
     if (await checkCode(code, spent.lock.hash)) return spent;
-    if (spent.lockedUntil) throw lockedOut(spent.lockedUntil);
+    if (spent.lockedUntil) {
+      // This try set a lockout (recorded in lock.events): tell the owner, at most once an hour per bucket.
+      const day = now() - LOCK.dayMs, count = (spent.lock.events || []).filter(e => e.type === 'lockout' && e.at > day).length + 1;
+      await alertOwner({ ...meta, lock: spent.lock }, 'lockout', count);
+      throw lockedOut(spent.lockedUntil);
+    }
     throw Object.assign(new HttpError(403, 'That code is not right.', 'WRONG_CODE'), { extra: { triesLeft: spent.triesLeft } });
   }
   // A write that failed its condition may still have been ours (an ambiguous answer retried): read again, and if exactly
@@ -297,7 +315,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       }
       throw new HttpError(409, 'This changed in the meantime. Please reload and try again.', 'CONFLICT');
     }
-    const spent = await proveCode(a, bid, body.code), { lock } = spent;
+    const spent = await proveCode(a, meta, body.code), { lock } = spent;
     if (action === 'unlock') { await store.clearLockTry(bid, a.uid, spent); return unlockFor(a, bid, lock); }
     if (action === 'change') {
       const next = { version: lock.version + 1, hash: await hashCode(body.newCode) };
@@ -308,9 +326,123 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     return { locked: false };
   }
 
+  // ---------- forgotten code: reset by email link, notice, alerts ----------
+  const resetDisabled = () => new HttpError(503, 'Resetting a forgotten code by email is not available yet. Contact QD Events.', 'RESET_DISABLED');
+  const linkInvalid = () => new HttpError(400, 'This reset link is no longer valid. Ask for a new one.', 'RESET_LINK_INVALID');
+  const badRequest = () => new HttpError(400, 'Invalid request.', 'INVALID_REQUEST');
+  // A link is good only for this bucket, for the code's current version, unused and unexpired. The hash is always
+  // computed and compared in constant time, whatever is stored.
+  function resetValid(lock, bid, token) {
+    if (typeof token !== 'string' || !RESET_TOKEN.test(token)) return false;
+    const given = Buffer.from(resetHash(bid, token), 'hex'), r = lock?.reset;
+    const stored = typeof r?.tokenHash === 'string' && /^[a-f0-9]{64}$/.test(r.tokenHash) ? Buffer.from(r.tokenHash, 'hex') : Buffer.alloc(32);
+    return timingSafeEqual(given, stored) && Boolean(r?.tokenHash) && r.v === lock.version && Number.isFinite(r.expiresAt) && r.expiresAt > now();
+  }
+  // The reset notice, for listed owners who are not admins and have not seen it, for 30 days.
+  function noticeFor(a, m) {
+    const n = m?.resetNotice;
+    if (!listed(a, m) || !n || !Number.isFinite(n.at) || n.at <= now() - RESET.noticeMs || n.seen?.[a.uid] !== undefined) return null;
+    return { at: n.at, by: n.by === 'support' ? 'support' : 'email' };
+  }
+  // Who will hold the new code: the bucket's owners now, admins left out. Only the caller's and the setter's addresses
+  // are known here (ID token, lock.email); both are masked. Nobody else's account id or address is ever returned.
+  function ownersPreview(a, m) {
+    const holders = lockHolders(m.lock), rank = o => (o.you ? 0 : o.setCode ? 1 : o.hadCode ? 2 : 3);
+    return (m.owners || []).filter(uid => !adminUids.includes(uid))
+      .map(uid => ({ you: uid === a.uid, setCode: uid === m.lock.setBy, hadCode: holders[uid] !== undefined, email: uid === a.uid ? maskEmail(a.email) : uid === m.lock.setBy ? maskEmail(m.lock.email) : null }))
+      .sort((x, y) => rank(x) - rank(y));
+  }
+  // Owner alerts go to lock.email. Throttled per kind and bucket; a failure is logged with no address and never changes
+  // the answer of the request that caused it.
+  async function alertOwner(m, kind, count) {
+    if (!mailOn || !m.lock?.email) return;
+    try {
+      if (!await store.claimLockAlert(m.bucketId, kind, now(), RESET.alertMs)) return;
+      await sendMail({ to: m.lock.email, ...(kind === 'lockout' ? lockoutEmail({ eventName: m.name, count }) : ownerAddedEmail({ eventName: m.name })) });
+    } catch (error) { console.error(JSON.stringify({ albumLockMailFailed: true, kind, bucketId: m.bucketId, error: error?.name || 'Error' })); }
+  }
+  async function requestReset(meta) {
+    const bid = meta.bucketId, started = monotonic();
+    try {
+      // Made whether or not a mail goes out, so the work is the same either way.
+      const token = randomBytes(32).toString('base64url'), tokenHash = resetHash(bid, token);
+      let m = meta;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (!m || m.status === 'deleting') throw noBucket();
+        const lock = m.lock;
+        if (!lock) return { sentTo: null, expiresInMinutes: RESET.linkMs / 60000 };
+        const t = now(), sends = (lock.reset?.sends || []).filter(x => x > t - RESET.hourMs).sort((x, y) => x - y);
+        if (sends.length >= RESET.sendsPerHour) {
+          const seconds = Math.max(1, Math.ceil((sends[0] + RESET.hourMs - t) / 1000));
+          throw Object.assign(new HttpError(429, 'A reset link was sent several times in the last hour. Check your email, or try again later.', 'RESET_RATE_LIMITED', String(seconds)), { extra: { retryAfter: seconds } });
+        }
+        const reset = { tokenHash, expiresAt: t + RESET.linkMs, sentAt: t, v: lock.version, sends: [...sends, t], rev: (lock.reset?.rev || 0) + 1 };
+        try { await store.requestLockReset(bid, { version: lock.version, prevRev: lock.reset?.rev, reset }); }
+        catch (error) {
+          if (!error.conflict) throw error;
+          m = await store.getMeta(bid, { consistent: true });
+          if (m?.lock?.reset?.tokenHash !== tokenHash) continue; // someone else's write: count again. Ours landed: go on.
+        }
+        const to = m.lock.email;
+        try { await sendMail({ to, ...resetEmail({ link: resetLink(forgotCode.linkBase, bid, token), eventName: m.name }) }); }
+        catch (error) {
+          console.error(JSON.stringify({ albumLockMailFailed: true, kind: 'reset', bucketId: bid, error: error?.name || 'Error' }));
+          await store.dropLockResetToken(bid, tokenHash);
+        }
+        return { sentTo: maskEmail(to), expiresInMinutes: RESET.linkMs / 60000 };
+      }
+      throw Object.assign(new Error('reset request retries exhausted'), { busy: true });
+    } finally {
+      const left = RESET.floorMs - (monotonic() - started);
+      if (left > 0) await sleep(left);
+    }
+  }
+  async function confirmReset(a, meta, body) {
+    const bid = meta.bucketId;
+    if (!validCode(body.newCode)) throw new HttpError(400, 'The album code is 4 digits.', 'INVALID_CODE');
+    if (!Number.isInteger(body.ownersVersion) || body.ownersVersion < 0) throw badRequest();
+    if (!a.email) throw new HttpError(400, 'This account has no email address, so a forgotten code could not be reset.', 'NO_EMAIL');
+    if (!resetValid(meta.lock, bid, body.token)) throw linkInvalid(); // before the scrypt work
+    const hash = await hashCode(body.newCode), tokenHash = resetHash(bid, body.token);
+    for (let attempt = 0, m = meta; attempt < 4; attempt++, m = await store.getMeta(bid, { consistent: true })) {
+      if (!m || m.status === 'deleting') throw noBucket();
+      if (!listed(a, m)) throw new HttpError(403, 'This account cannot manage this event.', 'NOT_AN_OWNER');
+      if (!resetValid(m.lock, bid, body.token)) {
+        if (m.lock?.hash === hash) return { locked: true, ...unlockFor(a, bid, m.lock) }; // our write landed, its answer was lost
+        throw linkInvalid();
+      }
+      if ((m.ownersRev ?? 0) !== body.ownersVersion) throw new HttpError(409, 'The owners of this event changed. Check who will get the new code and try again.', 'OWNERS_CHANGED');
+      const t = now(), owners = Object.fromEntries((m.owners || []).filter(uid => !adminUids.includes(uid)).map(uid => [uid, t]));
+      const next = { hash, version: m.lock.version + 1, owners, setBy: a.uid, setAt: t, email: a.email };
+      try {
+        await store.resetLock(bid, { lock: m.lock, tokenHash, ownersRev: m.ownersRev, next, event: { type: 'reset-by-email', uid: a.uid, at: t }, notice: { at: t, by: 'email', seen: { [a.uid]: t } }, uid: a.uid });
+        return { locked: true, ...unlockFor(a, bid, next) };
+      } catch (error) { if (!error.conflict) throw error; } // read again: used, changed, owners moved, or an event landed
+    }
+    throw new HttpError(409, 'This changed in the meantime. Please reload and try again.', 'CONFLICT');
+  }
+  async function resetRoute(a, meta, action, body) {
+    needHost(a);
+    if (a.isAdmin) throw ownerOnly(); // admins never request, see or use a reset link
+    if (!mailOn) throw resetDisabled();
+    if (action === 'reset-request') return requestReset(meta);
+    if (action === 'reset') return confirmReset(a, meta, body);
+    if (!resetValid(meta.lock, meta.bucketId, body.token)) throw linkInvalid();
+    return { expiresAt: meta.lock.reset.expiresAt, ownersVersion: meta.ownersRev ?? 0, owners: ownersPreview(a, meta) };
+  }
+
   async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
     if (a.role === 'owner' && meta.lock && LOCKED_ROUTE.test(rest) && rest !== RESTORE_ALL && !unlocked(a, meta, headers)) throw new HttpError(423, 'This album is locked. Enter the album code to continue.', 'ALBUM_LOCKED');
+    if (method === 'POST' && (m = rest.match(/^\/lock\/(reset-request|reset-preview|reset)$/))) return reply(m[1] === 'reset-request' ? 202 : 200, await resetRoute(a, meta, m[1], body));
+    if (method === 'POST' && rest === '/lock/notice/ack') {
+      needHost(a);
+      if (a.isAdmin) throw ownerOnly();
+      if (!Number.isInteger(body.at)) throw badRequest();
+      // Only the notice the account saw: a newer one stays until it is seen too.
+      if (meta.resetNotice?.at === body.at) await store.ackResetNotice(bid, a.uid, body.at, now());
+      return reply(200, { resetNotice: noticeFor(a, await store.getMeta(bid, { consistent: true })) });
+    }
     if (method === 'POST' && (m = rest.match(/^\/lock(?:\/(change|remove|unlock))?$/))) return reply(200, await lockRoute(a, meta, m[1] || '', body));
     if (method === 'GET' && rest === '') { needHost(a); return reply(200, await view(a, meta)); }
     if (method === 'PATCH' && rest === '') {
@@ -359,8 +491,11 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       needAdmin(a);
       if (!validUid(body.uid)) throw new HttpError(400, 'Invalid account id.', 'INVALID_OWNER');
       if ((meta.owners || []).length >= LIMITS.maxOwners && !meta.owners.includes(body.uid)) throw new HttpError(409, 'This bucket has too many owners.', 'TOO_MANY_OWNERS');
-      await store.addOwner(bid, meta, body.uid, now());
-      return reply(200, await view(a, await store.getMeta(bid, { consistent: true })));
+      const { recorded } = await store.addOwner(bid, meta, body.uid, now());
+      const fresh = await store.getMeta(bid, { consistent: true });
+      // An owner added after the code was set: tell the album owner (never for an admin, who can never hold the code).
+      if (recorded && !adminUids.includes(body.uid)) await alertOwner(fresh, 'owner-added');
+      return reply(200, await view(a, fresh));
     }
     if ((m = rest.match(/^\/owners\/([^/]+)$/)) && method === 'DELETE') {
       needAdmin(a);

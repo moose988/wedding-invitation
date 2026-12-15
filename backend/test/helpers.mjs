@@ -197,11 +197,11 @@ export function fakeFiles() {
 export const jpeg = (w = 800, h = 600, color = '#c33') => sharp({ create: { width: w, height: h, channels: 3, background: color } }).jpeg({ quality: 90 }).toBuffer();
 export const SECRET = 'x'.repeat(40), ADMIN = 'admin-uid', CUSTOMER = 'customer-uid', details = { name: 'Test Event', date: '2026-12-01', location: 'Amman' };
 
-export function harness({ dynamo = new FakeDynamo(), clock, mintPerBucket, mintPerIp, files = fakeFiles(), verifyOwner } = {}) {
+export function harness({ dynamo = new FakeDynamo(), clock, mintPerBucket, mintPerIp, files = fakeFiles(), verifyOwner, handlerOptions = {} } = {}) {
   const now = clock || Date.now;
   const store = createStore({ client: dynamo, table: 'test' });
   const tokens = { 'admin-token': ADMIN, 'customer-token': CUSTOMER, 'other-token': 'other-uid', 'stranger-token': 'stranger' };
-  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: verifyOwner || (async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; }) });
+  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: verifyOwner || (async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; }), ...handlerOptions });
   const call = async (method, path, { token, body, query, ip, headers } = {}) => {
     const r = await handler({ requestContext: { http: { method, sourceIp: ip } }, rawPath: path, queryStringParameters: query, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: body && JSON.stringify(body) });
     return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null, headers: r.headers };

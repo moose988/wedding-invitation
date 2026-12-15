@@ -88,7 +88,7 @@ Each bucket has `showUploaderNames` (default on), set by an admin at creation or
 
 ## Album code
 
-An owner listed on the bucket can put a 4-digit code on the album. Platform admins never can: they get 403 `OWNER_ONLY` on all four lock routes, even when listed as owners, and keep every route that shows no photos. While a code is set, owners and admins get 423 `ALBUM_LOCKED` on every route under `/b/<id>/photos` and `/b/<id>/deleted` (lists, image and thumbnail URLs, owner deletes, deleted photos, single restore). The way past it is `x-album-unlock` with a token from `POST /b/<id>/lock/unlock {code}`. The token lasts 60 minutes and is bound to the bucket, the account, the code's version and its salt, so changing or removing the code ends every token. Guests are never asked. Bucket view, details, pause, sizes, owners, backup counts, redrive and bucket deletion stay open. The view adds only `locked`, `canUnlock` (keypad, otherwise "Locked by owner") and `lockedOutUntil`.
+An owner listed on the bucket can put a 4-digit code on the album. Platform admins never can: they get 403 `OWNER_ONLY` on all four lock routes, even when listed as owners, and keep every route that shows no photos. While a code is set, owners and admins get 423 `ALBUM_LOCKED` on every route under `/b/<id>/photos` and `/b/<id>/deleted` (lists, image and thumbnail URLs, owner deletes, deleted photos, single restore). The way past it is `x-album-unlock` with a token from `POST /b/<id>/lock/unlock {code}`. The token lasts 60 minutes and is bound to the bucket, the account, the code's version and its salt, so changing or removing the code ends every token. Guests are never asked. Bucket view, details, pause, sizes, owners, backup counts, redrive and bucket deletion stay open. The view adds only `locked`, `canUnlock` (keypad, otherwise "Locked by owner"), `lockedOutUntil` and, for owners who are not admins, `resetNotice` (see Forgotten code).
 
 ```text
 POST /b/<id>/lock                  {code}             set; needs an email in the ID token (reset links go there)
@@ -114,6 +114,38 @@ A refusal answers 429 `ALBUM_LOCKED_OUT` with `retryAfter` and `lockedOutUntil`,
 The code only guards the API. S3 backups and DynamoDB point-in-time recovery are never affected by it, and anyone with access to the table or the buckets in AWS is not stopped by it.
 
 **Rollback:** the code before the album lock ignores `lock` on META, so rolling the API back to it silently opens every locked album to owners and admins, with no notice. Prefer a hotfix that keeps the 423 gate. If a full rollback cannot be avoided, list the locked buckets first (META items with a `lock` attribute) and tell their owners. Rolling forward again restores the protection with the same codes. Rolling back to the fix round 1 code (ff24cb8) ignores `lock.owners`, `events`, the ceiling and `ownersRev`; owner adds and removes made while it runs do not bump `ownersRev` or update `lock.owners`, so after rolling forward again, remove and re-add any owner who was removed during that time. The same holds for the fix round 2 code (5486e7e): it does not bump `ownersRev` either, so an owner change it makes can slip past a set made by newer code. This only matters if 5486e7e (or ff24cb8) was ever deployed; as of round 4 neither has been.
+
+### Forgotten code (reset by email link)
+
+Off unless the function has `FORGOT_CODE_ENABLED=true`, `RESET_LINK_BASE` (a plain https page, no query or fragment, for example `https://events.qdsystems.ae/photo-bucket-reset.html`), `SES_REGION` (default `eu-north-1`), `MAIL_FROM` (default `QD Events <no-reply@qdsystems.ae>`) and `ses:SendEmail` on that identity. Anything missing or malformed keeps it off and logs `forgotCodeDisabled` once at start. While off, the three reset routes answer 503 `RESET_DISABLED` and no alert email is sent.
+
+```text
+POST /b/<id>/lock/reset-request   {}                              -> 202 { sentTo, expiresInMinutes }
+POST /b/<id>/lock/reset-preview   {token}                         -> 200 { expiresAt, ownersVersion, owners: [{ you, setCode, hadCode, email }] }
+POST /b/<id>/lock/reset           {token, newCode, ownersVersion} -> 200 { locked, unlockToken, expiresAt }
+POST /b/<id>/lock/notice/ack      {at}                            -> 200 { resetNotice }
+```
+
+- **Who:** listed owners who are not admins. Admins get 403 `OWNER_ONLY` on all four, even listed and even with a valid link, so a link never opens photos for them. Anyone else gets the usual 403 `NOT_AN_OWNER` before anything about the lock is read.
+- **Request:** mails a link to `lock.email` (the address of whoever last set the code), never the caller's. The link is `${RESET_LINK_BASE}?bucket=<id>#token=<token>`, built only from configuration, never from the Host header. The token is 32 random bytes; only `sha256("album-reset-v1:<bucket>:<token>")` is stored in `lock.reset`, with the code's version and an expiry 30 minutes out. A newer request replaces the older link. At most 3 sends an hour per bucket (conditional on the stored record, so parallel requests cannot pass it); the 4th is 429 `RESET_RATE_LIMITED` with `retryAfter`. With no code the answer is the same 202 with `sentTo: null`. Every request takes at least 1.5 s, so its timing does not tell whether a mail went out. If SES fails the answer is still the same 202, the stored link is removed (the send stays counted) and `{ albumLockMailFailed, kind: "reset", bucketId, error }` is logged, with no address or token.
+- **Preview** checks the link without using it and lists who will hold the new code: the bucket's owners now, admins left out. Only the caller's and the setter's addresses are known to the backend; they are masked (`c***@gmail.com`). Others show only `setCode` and `hadCode` (false means they were added or re-linked after the code was set and get the code through this reset). No account ids.
+- **Reset** sets the new code in one conditional write: new hash, version + 1 (every unlock token dies), `lock.owners` rebuilt from the current owners, the caller as setter (`lock.email` becomes their address), the link used up, a `reset-by-email` event, `resetNotice`, and the caller's own `LOCKTRY` deleted. It is conditional on the version and the link that were checked, on `ownersRev` and on the event sequence, so of two resets racing with one link exactly one wins. `ownersVersion` must be the one the preview showed, otherwise 409 `OWNERS_CHANGED` and the link is kept for a fresh preview. Errors: 400 `INVALID_CODE`, `INVALID_REQUEST`, `NO_EMAIL`, `RESET_LINK_INVALID` (unknown, used, expired, other bucket, code changed or removed since), 403 `OWNER_ONLY`/`NOT_AN_OWNER`, 409 `OWNERS_CHANGED`.
+- **Notice:** META `resetNotice: { at, by: "email" | "support", seen: { <uid>: ms } }`. The view gives listed non-admin owners `resetNotice: { at, by }` or `null`, for 30 days, until that account acknowledges it with the same `at` (an older `at` never hides a newer notice). The resetter is marked seen. Admin views do not carry it.
+- **Alerts:** a lockout (5 wrong codes) and an owner added after the code was set each mail `lock.email`, at most once per kind per bucket per hour (`LOCKALERT#<kind>`). The lockout mail says how many lockouts the last day had (from `lock.events`). No code, account id, address or link is in them, and a failed alert never changes the answer.
+- Mail goes through `src/mail.mjs`: SES v2 SendEmail over a SigV4 signed fetch (`@smithy/signature-v4`, already a dependency). Bodies are plain bilingual sentences, the event name is escaped in HTML and stripped of control characters.
+
+**Known limits.** Only `lock.email` gets the link: if that owner was removed from the bucket, the email still goes to them, and the remaining owners need the support reset. The preview cannot name other owners (the backend never sees their addresses). The reset gives the code to every current owner, including one an admin added; the preview is where the resetter sees that.
+
+### Support reset (break glass)
+
+For an owner who cannot use the email link (address lost, setter gone). Needs AWS credentials that can write the table; there is no app route.
+
+1. Check who is asking, out of band, against the event's owner records.
+2. Dry run (default, changes nothing): `cd backend && AWS_REGION=<region> AWS_PROFILE=<profile> node scripts/album-lock-support-reset.mjs <stage> <bucketId>`. It prints the table, bucket, event name, owner count, when the code was set and the masked reset address, never the hash, a link or a full address.
+3. Apply: the same command with `--confirm`. In one transaction conditional on the version it read, it removes `lock`, sets `resetNotice { by: "support" }` and writes `LOCKAUDIT#<time>`; then it deletes this bucket's `LOCKTRY#*` and `LOCKCEILING`. If the code changed in between it changes nothing and exits 1: run the dry run again.
+4. Tell the owner to set a new code in the app. That set takes the bucket's owners at that moment (admins left out), which is how the owners list is rebuilt.
+
+Exit codes: 0 done or nothing to do, 1 refused, 2 bad arguments.
 
 ## Event songs
 

@@ -11,6 +11,8 @@ import { BatchGetCommand, BatchWriteCommand, DeleteCommand, GetCommand, PutComma
 //   BUCKET#<id> / LOCKTRY#<uid>   album code tries and lockouts of one account on this bucket.
 //   UID#<uid> / LOCKBUDGET        album code tries of one account across all buckets in the last 24 hours, removed by TTL.
 //   BUCKET#<id> / LOCKCEILING     album code tries on this bucket by every account but the setter, in the last 24 hours.
+//   BUCKET#<id> / LOCKALERT#<kind> when the last alert email of that kind went to the album owner (one an hour).
+//   BUCKET#<id> / LOCKAUDIT#<t>#<r> a support reset of the album code (scripts/album-lock-support-reset.mjs).
 // GSI1 (all attributes): OWNER#<uid> and ALL list buckets; BUCKET#<id>#C#<contributor> lists one guest's photos.
 // GSI2 (sparse): DEMO lists demos by expiry; PURGE lists buckets an admin deleted; PHOTOPURGE lists tombstones by due
 // time; BACKUP#<id> lists photos without a backup yet, deleted ones included.
@@ -29,6 +31,7 @@ const songAttemptKey = (eventId, revision) => ({ pk: `EVENT#${eventId}`, sk: `SO
 const lockTryKey = (id, uid) => ({ pk: pk(id), sk: `LOCKTRY#${uid}` });
 const budgetKey = uid => ({ pk: `UID#${uid}`, sk: 'LOCKBUDGET' });
 const ceilingKey = id => ({ pk: pk(id), sk: 'LOCKCEILING' });
+const alertKey = (id, kind) => ({ pk: pk(id), sk: `LOCKALERT#${kind}` });
 const entryAt = e => Number(e.slice(0, 13));
 const liveEntries = (item, now, dayMs) => (item?.spent || []).filter(e => entryAt(e) > now - dayMs).sort();
 // Appends to lock.events (the last 20), under a condition on the sequence just read, so two appends never lose one.
@@ -235,10 +238,13 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     // While an album has a code, an owner added later gets no right to it (they are not in lock.owners) and the addition is
     // recorded in lock.events for a notice. Removing an owner also takes them out of lock.owners, so being added again
     // later never brings the right back.
-    addOwner(id, meta, uid, stamp) {
-      return metaLoop(id, current => {
+    // Answers { recorded: true } when the addition was recorded on a lock, for the owner's alert email.
+    async addOwner(id, meta, uid, stamp) {
+      let recorded = false;
+      await metaLoop(id, current => {
         const lock = current?.lock, fresh = lock && !current.owners?.has?.(uid);
         const ev = fresh ? lockEvent(lock, { type: 'owner-added-after-lock', uid, at: stamp }) : null;
+        recorded = Boolean(ev);
         const u = `ADD #owners :o, #ownersRev :one SET #updatedAt = :t${ev ? ', #lock.#events = :ev, #lock.#eventSeq = :seq1' : ''}`;
         const c = `attribute_exists(#pk) AND #status <> :deleting AND ${ev ? ev.cond : lock ? 'attribute_exists(#lock)' : 'attribute_not_exists(#lock)'}`;
         return [
@@ -246,6 +252,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
           { Put: { TableName: table, Item: ownerEdge(id, uid, `${stamp13(meta.createdAt)}#${id}`) } },
         ];
       });
+      return { recorded };
     },
     // A lock from before lock.owners existed gets the map written out here (its setter, minus the one removed), so the
     // removal sticks the same way.
@@ -433,6 +440,63 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     removeLock(id, version) {
       const u = 'REMOVE #lock', c = '#lock.#version = :v';
       return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':v': version } }));
+    },
+    // ---- Album code reset (W2) ----
+    // A reset link: the whole lock.reset map is written at once (it is only ever ours). Conditional on the code's version
+    // and on the reset record that was read (rev), so parallel requests can never pass the hourly send limit.
+    requestLockReset(id, { version, prevRev, reset }) {
+      const u = 'SET #lock.#reset = :r', c = `#lock.#version = :v AND #status <> :deleting AND ${prevRev === undefined ? 'attribute_not_exists(#lock.#reset)' : '#lock.#reset.#rev = :pr'}`;
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':r': reset, ':v': version, ':deleting': 'deleting', ...(prevRev === undefined ? {} : { ':pr': prevRev }) } }));
+    },
+    // The mail did not go out: the link is made unusable. The sends stay counted.
+    async dropLockResetToken(id, tokenHash) {
+      const u = 'REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt', c = '#lock.#reset.#tokenHash = :th';
+      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':th': tokenHash } })); }
+      catch (error) { if (!error.conflict) throw error; } // already replaced or used: nothing of ours is left
+    },
+    // One write: the new hash and version, lock.owners rebuilt from the bucket's current owners, the setter fields, the link
+    // used up, an event, the notice for the other owners, and the caller's own LOCKTRY gone. Conditional on the version and
+    // the link that were checked, on ownersRev (so the rebuilt list is exact) and on the event sequence, so one link lands
+    // once however many resets race for it.
+    resetLock(id, { lock, tokenHash, ownersRev, next, event, notice, uid }) {
+      const ev = lockEvent(lock, event);
+      const u = 'SET #lock.#hash = :h, #lock.#version = :nv, #lock.#lockOwners = :o, #lock.#setBy = :u, #lock.#setAt = :t, #lock.#email = :e, #lock.#events = :ev, #lock.#eventSeq = :seq1, #resetNotice = :n REMOVE #lock.#reset.#tokenHash, #lock.#reset.#expiresAt';
+      const c = `#lock.#version = :v AND #lock.#reset.#tokenHash = :th AND #status <> :deleting AND ${ownersRev === undefined ? 'attribute_not_exists(#ownersRev)' : '#ownersRev = :r'} AND ${ev.cond}`;
+      return send(new TransactWriteCommand({ TransactItems: [
+        { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#lockOwners': 'owners' }, ExpressionAttributeValues: { ':h': next.hash, ':nv': next.version, ':o': next.owners, ':u': next.setBy, ':t': next.setAt, ':e': next.email, ':n': notice, ':v': lock.version, ':th': tokenHash, ':deleting': 'deleting', ...(ownersRev === undefined ? {} : { ':r': ownersRev }), ...ev.values } } },
+        { Delete: { TableName: table, Key: lockTryKey(id, uid) } },
+      ] }));
+    },
+    // Marks the notice seen by one account, only if it is still the notice the account saw. Answers false otherwise.
+    async ackResetNotice(id, uid, at, stamp) {
+      const u = 'SET #resetNotice.#seen.#u = :t', c = '#resetNotice.#at = :at';
+      try { await send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#u': uid }, ExpressionAttributeValues: { ':t': stamp, ':at': at } })); return true; }
+      catch (error) { if (error.conflict) return false; throw error; }
+    },
+    // One alert email of a kind per bucket per window: whoever claims the slot sends. Answers false when throttled.
+    async claimLockAlert(id, kind, now, windowMs) {
+      const c = 'attribute_not_exists(#sk) OR #at <= :cut';
+      try { await send(new PutCommand({ TableName: table, Item: { ...alertKey(id, kind), at: now }, ConditionExpression: c, ExpressionAttributeNames: names(c), ExpressionAttributeValues: { ':cut': now - windowMs } })); return true; }
+      catch (error) { if (error.conflict) return false; throw error; }
+    },
+    // Break glass, from the support script only: the code goes, the owners get a notice, an audit record is written, in
+    // one transaction conditional on the version support looked at.
+    supportResetLock(id, { version, stamp }) {
+      const u = 'SET #resetNotice = :n REMOVE #lock', c = '#lock.#version = :v AND #status <> :deleting';
+      return send(new TransactWriteCommand({ TransactItems: [
+        { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':n': { at: stamp, by: 'support', seen: {} }, ':v': version, ':deleting': 'deleting' } } },
+        { Put: { TableName: table, Item: { pk: pk(id), sk: `LOCKAUDIT#${stamp13(stamp)}#${Math.floor(random() * 1e12).toString(36)}`, type: 'support-reset', at: stamp, lockVersion: version }, ConditionExpression: 'attribute_not_exists(#sk)', ExpressionAttributeNames: { '#sk': 'sk' } } },
+      ] }));
+    },
+    // Every account's tries on this bucket and the bucket's ceiling. Daily budgets (UID#...) span buckets and stay.
+    async clearLockCounters(id) {
+      const keys = []; let ExclusiveStartKey;
+      do {
+        const page = await send(new QueryCommand({ TableName: table, KeyConditionExpression: '#pk = :p AND begins_with(#sk, :t)', ExpressionAttributeNames: names('#pk #sk'), ExpressionAttributeValues: { ':p': pk(id), ':t': 'LOCKTRY#' }, ConsistentRead: true, ExclusiveStartKey }));
+        keys.push(...page.Items.map(({ pk: p, sk }) => ({ pk: p, sk }))); ExclusiveStartKey = page.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+      await this.deleteItems([...keys, ceilingKey(id)]);
+      return keys.length;
     },
     // Fixed-window counter. Over the limit raises a conflict; the handler turns that into 429.
     rateHit({ bucketId: id, key, max, windowMs, now }) {

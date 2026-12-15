@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { SignatureV4 } from '@smithy/signature-v4';
 
-class Sha256 {
+export class Sha256 {
   constructor(secret) { this.hash = secret ? createHmac('sha256', secret) : createHash('sha256'); }
   update(data) { this.hash.update(data); }
   async digest() { return new Uint8Array(this.hash.digest()); }

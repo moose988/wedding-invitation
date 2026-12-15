@@ -701,3 +701,43 @@ test('L2: on an old lock, a setter removed between the try\'s read and its trans
   assert.deepEqual([r.status, r.body.code], [403, 'OWNER_ONLY']);
   assert.equal(h.tries(id), undefined); assert.equal(h.budget(), undefined);
 });
+
+// ---------- fix round 4 ----------
+// Runs `meanwhile` once, just before the first owner-removal write is sent, so that write was planned on stale META.
+const beforeRemoval = (h, meanwhile) => {
+  const send = h.dynamo.send.bind(h.dynamo); let once = true;
+  h.dynamo.send = async command => {
+    if (once && command.input.TransactItems?.[0]?.Update?.UpdateExpression?.startsWith('DELETE #owners')) { once = false; await meanwhile(); }
+    return send(command);
+  };
+};
+const legacyLock = async (h, owners) => {
+  const { id } = await lockedBucket(h, '2468', owners);
+  const meta = h.meta(id), { owners: _o, events, eventSeq, ...legacy } = meta.lock;
+  h.dynamo.put({ ...meta, lock: legacy });
+  return id;
+};
+test('L-a: on an old lock, a co-owner removal planned before the setter\'s removal never writes the setter back', async () => {
+  const h = lockHarness(), id = await legacyLock(h, [CUSTOMER, 'other-uid', 'third-uid']);
+  beforeRemoval(h, () => h.store.removeOwner(id, CUSTOMER, h.now()));
+  await h.store.removeOwner(id, 'other-uid', h.now()); // planned as { setter } kept, lands after the setter's removal wrote {}
+  assert.deepEqual(h.lock(id).owners, {}, 'the setter stays off the list');
+  assert.deepEqual([...h.meta(id).owners], ['third-uid']);
+  await h.call('POST', `/b/${id}/owners`, { token: 'admin-token', body: { uid: CUSTOMER } });
+  assert.equal((await unlock(h, id, '2468')).body.code, 'OWNER_ONLY', 'the removed setter does not get the code back when re-added');
+  assert.equal(h.budget(), undefined);
+});
+test('L-a: on an old lock, a removal planned before the code was removed still lands, and writes no lock', async () => {
+  const h = lockHarness(), id = await legacyLock(h, [CUSTOMER, 'other-uid']);
+  beforeRemoval(h, () => h.store.removeLock(id, h.lock(id).version));
+  await h.store.removeOwner(id, 'other-uid', h.now());
+  assert.equal(h.lock(id), undefined, 'no lock map written back');
+  assert.deepEqual([...h.meta(id).owners], [CUSTOMER]);
+});
+test('L-a: setter and co-owner removed in parallel on an old lock, over many rounds, leave nobody holding the code', async () => {
+  for (let round = 0; round < 20; round++) {
+    const h = lockHarness({ dynamo: new FakeDynamo({ latency: () => Math.random() * 4 }) }), id = await legacyLock(h, [CUSTOMER, 'other-uid', 'third-uid']);
+    await Promise.all([h.store.removeOwner(id, CUSTOMER, h.now()), h.store.removeOwner(id, 'other-uid', h.now())]);
+    assert.deepEqual(h.lock(id).owners, {}, `round ${round}`);
+  }
+});

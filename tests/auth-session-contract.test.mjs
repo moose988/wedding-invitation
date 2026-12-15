@@ -74,7 +74,12 @@ test("planner sessions are tab-scoped and public invitations stay separate", () 
 });
 
 test("only explicit dashboard action signs out and login preserves restored sessions", () => {
-  assert.doesNotMatch(login, /\bsignOut\b/);
+  const leaveSetup = login.match(/async function leaveSetup\([^]*?\n\}/)[0];
+  assert.match(leaveSetup, /await signOut\(services\.auth\)/);
+  assert.doesNotMatch(login.replace(leaveSetup, ""), /\bsignOut\s*\(/);
+  assert.equal(login.match(/\bleaveSetup\(/g).length, 3);
+  assert.match(login, /setup\.signOut\.addEventListener\("click", \(\) => leaveSetup\("signedOut"/);
+  assert.match(login, /if \(key === "reauth"\) return leaveSetup\("passwordReauth"/);
   assert.match(dashboard, /signOutButton\?\.addEventListener\("click"/);
   assert.match(dashboard, /await signOut\(state\.services\.auth\)/);
 });
@@ -171,6 +176,7 @@ test("successful login preserves the authorized event workspace context", () => 
   assert.equal(buildAuthRouteUrl("./dashboard.html", { weddingId: "event-42", side: "admin" }), "./dashboard.html?wedding=event-42");
   assert.match(login, /params\.get\("workspace"\) === "side"/);
   assert.match(login, /target\.searchParams\.set\("wedding", weddingId\)/);
-  assert.doesNotMatch(login, /signOut\(/);
+  const redirect = login.match(/async function redirectAfterLogin\([^]*?\n\}/)[0];
+  assert.doesNotMatch(redirect, /signOut\(|leaveSetup\(/);
   assert.doesNotMatch(dashboard, /httpsCallable|getFunctions/);
 });

@@ -1381,3 +1381,36 @@ html[dir="rtl"] .planner-login__submit-arrow {
     outline: 2px solid CanvasText;
   }
 }
+
+.first-password { width:min(440px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0; border:1px solid var(--login-line); border-radius:22px; background:var(--login-paper); color:var(--login-ink); box-shadow:0 30px 80px rgba(22,63,54,.22),0 2px 6px rgba(22,63,54,.08); overflow:auto; overscroll-behavior:contain; }
+.first-password::backdrop { background:rgba(22,40,34,.46); backdrop-filter:blur(3px); }
+.first-password__form { display:flex; flex-direction:column; gap:14px; padding:32px 28px max(24px,env(safe-area-inset-bottom)); }
+.first-password__badge { display:grid; place-items:center; width:56px; height:56px; margin:0 auto 2px; border-radius:50%; background:rgba(31,90,77,.08); border:1px solid rgba(31,90,77,.18); color:var(--login-emerald); }
+.first-password__badge svg { width:26px; height:26px; }
+.first-password h2 { margin:0; text-align:center; font:400 1.6rem/1.2 var(--login-font-display); text-wrap:balance; }
+.first-password__body { margin:0 auto 6px; max-width:36ch; text-align:center; color:var(--login-muted); line-height:1.55; text-wrap:pretty; }
+.first-password__hint { margin:6px 0 0; font-size:13px; color:var(--login-muted); }
+.first-password__status { margin:0; min-height:1.4em; font-size:14px; color:var(--login-muted); }
+.first-password__status[data-tone="error"] { color:var(--login-danger); }
+.first-password__signout { align-self:center; min-height:44px; padding:0 16px; border:0; background:none; color:var(--login-muted); font-weight:600; cursor:pointer; touch-action:manipulation; user-select:none; -webkit-user-select:none; border-radius:10px; }
+.first-password__signout:focus-visible { outline:none; box-shadow:var(--login-ring); }
+@media (hover: hover) and (pointer: fine) {
+  .first-password__signout:hover { color:var(--login-ink); background:rgba(31,90,77,.06); }
+}
+:lang(ar) .first-password h2 { font-family:var(--login-font-ar); font-weight:600; }
+@media (max-width:540px) {
+  .first-password { width:100%; max-width:100%; margin:auto 0 0; border-radius:22px 22px 0 0; border-bottom:0; }
+  .first-password__form { padding-inline:20px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .first-password[open] { animation:first-password-in 260ms var(--login-ease-out); }
+  .first-password[open]::backdrop { animation:first-password-fade 260ms ease-out; }
+}
+@media (prefers-reduced-motion:no-preference) and (max-width:540px) {
+  .first-password[open] { animation:first-password-up 420ms cubic-bezier(.32,.72,0,1); }
+}
+@media (prefers-reduced-motion:reduce) { .first-password[open],.first-password[open]::backdrop { animation:first-password-fade 160ms ease-out; } }
+@keyframes first-password-in { from { opacity:0; transform:scale(.96); } }
+@keyframes first-password-up { from { transform:translateY(100%); } }
+@keyframes first-password-fade { from { opacity:0; } }
+.first-password__status:empty { display:none; }

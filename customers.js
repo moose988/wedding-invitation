@@ -175,18 +175,22 @@ $("customerForm").onsubmit = async event => {
       const response = await adminPost(state.services.auth, "/api/admin-customer-access", { action: "link", userId, targets: [{ kind: "bucket", id: bucket.id }] }, undefined, { what: "Linking the photo bucket" });
       const result = response.results?.[0];
       if (!result?.ok) throw new Error(result ? describeTargetResult(result) : "The photo bucket could not be linked.");
-      state.pending.delete(customer.email); form.elements.password.value = ""; $("customerDialog").close(); await load(); $("status").textContent = `Access saved for ${customer.email} (photo bucket ${bucket.name}).`;
-      return;
+    } else {
+      const existing = await api.getDoc(api.doc(state.services.db, "weddings", wedding.id, "dashboardUsers", userId));
+      if (existing.exists() && existing.data().role !== "customer") throw new Error("This account already has another role on that event.");
+      await assignCustomer(api, state.services.db, wedding.id, wedding, { userId, email: customer.email });
     }
-    const existing = await api.getDoc(api.doc(state.services.db, "weddings", wedding.id, "dashboardUsers", userId));
-    if (existing.exists() && existing.data().role !== "customer") throw new Error("This account already has another role on that event.");
-    await assignCustomer(api, state.services.db, wedding.id, wedding, { userId, email: customer.email });
-    state.pending.delete(customer.email); form.elements.password.value = ""; $("customerDialog").close(); await load(); $("status").textContent = `Access saved for ${customer.email}.`;
+    let status = bucket ? `Access saved for ${customer.email} (photo bucket ${bucket.name}).` : `Access saved for ${customer.email}.`;
+    if (form.elements.account.value === "new") {
+      try { await manageAccount("require-password-change", userId); }
+      catch { status = `Access saved for ${customer.email}. Asking them to choose a new password did not work. Use Set password to try again.`; }
+    }
+    state.pending.delete(customer.email); form.elements.password.value = ""; $("customerDialog").close(); await load(); $("status").textContent = status;
   } catch (error) { formError(form, customer && state.pending.has(customer.email) ? "The account was created, but assignment failed. Submit again to retry." : errorText(error)); }
   finally { busy(form, false); }
 };
 async function manageAccount(action, userId, password) {
-  await adminPost(state.services.auth, "/api/customer-management", { action, userId, ...(password ? { password } : {}) }, undefined, { what: action === "delete" ? "Deleting the customer account" : "Changing the password" });
+  await adminPost(state.services.auth, "/api/customer-management", { action, userId, ...(password ? { password } : {}) }, undefined, { what: action === "require-password-change" ? "Turning on the new password step" : action === "delete" ? "Deleting the customer account" : "Changing the password" });
 }
 function resetPasswordVisibility() {
   document.querySelectorAll("[data-password-toggle]").forEach(button => {

@@ -1,3 +1,4 @@
+import { gateNewPassword } from "../first-password.js?v=20261216-first-password-2";
 // Reuse the existing named planner-session and its tab-scoped persistence.
 // Importing config does not initialize Firestore/Analytics. Only Auth is started here.
 import { isFirebaseConfigured } from '../firebase-config.js';
@@ -19,6 +20,7 @@ export async function requireOwnerSession(onRevoked) {
   await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) { location.replace(loginWithReturn()); throw new Error('Sign in with your existing planner account to continue.'); }
+  if (await gateNewPassword(user)) throw new Error('Choose your new password to continue.');
   onAuthStateChanged(auth, current => {
     if (current?.uid !== user.uid) { onRevoked?.(); location.replace('./dashboard-login.html?message=session-required'); }
   });

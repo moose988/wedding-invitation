@@ -1,3 +1,4 @@
+import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import {
   collection,
   initFirebase,
@@ -82,6 +83,7 @@ async function init() {
 }
 
 async function handleAuthChange(user) {
+  if (user && await gateNewPassword(user)) return;
   if (state.authStateSeen && state.currentUser?.uid === user?.uid && (state.authorized || !user)) return;
   state.unsubs.forEach((stop) => stop());
   state.unsubs = [];

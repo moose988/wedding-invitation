@@ -68,7 +68,7 @@ test('M3: every sign in and reset form posts, so a password never lands in the U
   for (const file of Object.values(pages)) {
     const html = await read(file);
     const forms = html.match(/<form\b[^>]*>/g);
-    assert.equal(forms.length, 2, `${file} has the sign in and the reset form`);
+    assert.equal(forms.length, 3, `${file} has sign in, reset and password setup forms`);
     for (const form of forms) assert.match(form, /\bmethod="post"/, `${file}: ${form}`);
   }
 });

@@ -1,3 +1,4 @@
+import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import { collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs, initFirebase, isFirebaseConfigured, limit, onAuthStateChanged, query, serverTimestamp, setDoc, signOut, startAfter, updateDoc, writeBatch } from "./firebase-config.js";
 import * as accountApi from "./firebase-config.js";
 import { isPlatformAdmin, redeemCustomerGrants, removeEventCustomerGrants } from "./account-access.js";
@@ -72,6 +73,7 @@ function init() {
   state.unsubscribeAuth?.();
   state.unsubscribeAuth = onAuthStateChanged(state.services.auth, async (user) => {
     if (state.signingOut) return;
+    if (user && await gateNewPassword(user)) return;
     if (state.user?.uid !== user?.uid) {
       state.unmountAdminWorkspace?.();
       state.unmountAdminWorkspace = null;

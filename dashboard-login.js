@@ -1,8 +1,13 @@
 import {
+  needsNewPassword, saveNewPassword, validateNewPassword, applyPasswordSetupCopy,
+  errorKeyForCode, FIRST_PASSWORD_COPY,
+} from "./first-password.js?v=20261216-first-password-2";
+import {
   initFirebase,
   isFirebaseConfigured,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signOut,
 } from "./firebase-config.js";
 import {
   initializeFirebaseServicesForRoute,
@@ -14,7 +19,7 @@ import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
 import { RESET_COPY, cooldownRemainingMs, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
-import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261215-login-redesign-2";
+import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261216-first-password-1";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -50,14 +55,33 @@ let resetLang = "en";
 const ui = { lang: "en", status: null, errors: { email: null, password: null }, capsOn: false, resetMessage: null };
 const PASSWORD_DESCRIBED_BY = "loginPasswordError capsLockHint";
 
+const setup = {
+  dialog: document.getElementById("passwordSetupDialog"),
+  form: document.getElementById("passwordSetupForm"),
+  password: document.getElementById("setupPassword"),
+  confirm: document.getElementById("setupConfirm"),
+  toggle: document.querySelector("[data-setup-toggle]"),
+  submit: document.getElementById("setupSubmit"),
+  signOut: document.getElementById("setupSignOut"),
+  status: document.getElementById("setupStatus"),
+  user: null,
+  errors: {},
+  message: null,
+};
+
 init();
 
 function init() {
   ui.lang = initialLanguage(window);
   resetLang = ui.lang;
   applyStaticCopy(document, ui.lang);
+  applyPasswordSetupCopy(document, ui.lang);
   elements.langToggle?.addEventListener("click", toggleLanguage);
   elements.passwordToggle?.addEventListener("click", togglePasswordVisibility);
+  setup.dialog.addEventListener("cancel", event => event.preventDefault());
+  setup.toggle.addEventListener("click", () => setSetupVisible(setup.password.type !== "text"));
+  setup.form.addEventListener("submit", handlePasswordSetup);
+  setup.signOut.addEventListener("click", () => leaveSetup("signedOut", "ok"));
   initFieldChecks();
   initPasswordReset();
   elements.loginForm?.addEventListener("submit", handleLogin);
@@ -80,6 +104,17 @@ function init() {
         setStatus("prepareFailed", "error");
         return false;
       });
+    servicesReady.then(async ready => {
+      if (!ready) return;
+      const user = services.auth.currentUser;
+      try {
+        if (user && await needsNewPassword(user) && services.auth.currentUser === user && !setup.dialog.open) {
+          openPasswordSetup(user);
+        }
+      } catch {
+        console.warn("Could not check password setup.");
+      }
+    });
   } catch (error) {
     console.error("Firebase session could not be initialized.", error);
     setStatus("initFailed", "error");
@@ -124,9 +159,13 @@ async function handleLogin(event) {
     const { user } = await signInWithEmailAndPassword(services.auth, email, password);
     try { await redeemCustomerGrants(accountApi, services.db, user); }
     catch (error) { console.warn("Customer linking will be retried from the event list.", error.code || "unavailable"); }
-    services.isAdmin = await isPlatformAdmin(accountApi, services.db, user.uid);
-    setStatus(services.isAdmin ? "openingAdmin" : "openingCustomer", "ok");
-    redirectAfterLogin();
+    if (await needsNewPassword(user)) {
+      setSubmitLoading(false);
+      setStatus(null);
+      openPasswordSetup(user);
+      return;
+    }
+    await finishLogin(user);
   } catch (error) {
     // One message for every credential failure, so the page never reveals which emails have accounts.
     // Anything unexpected (a Firestore read after a good sign in, a script error) keeps its full stack.
@@ -140,6 +179,114 @@ async function handleLogin(event) {
       // The button was disabled while busy, which drops focus; give it back to the password field.
       if (ui.status?.tone === "error") elements.passwordInput.focus();
     }
+  }
+}
+
+async function finishLogin(fresh) {
+  services.isAdmin = await isPlatformAdmin(accountApi, services.db, fresh.uid);
+  setStatus(services.isAdmin ? "openingAdmin" : "openingCustomer", "ok");
+  redirectAfterLogin();
+}
+
+function openPasswordSetup(user) {
+  setup.user = user;
+  elements.passwordInput.value = "";
+  setup.form.reset();
+  setup.errors = {};
+  setup.message = null;
+  setSetupVisible(false);
+  setSetupBusy(false);
+  setup.dialog.showModal();
+  setup.password.focus();
+}
+
+function setSetupVisible(visible) {
+  setup.password.type = setup.confirm.type = visible ? "text" : "password";
+  setup.toggle.querySelector("[data-eye-show]").hidden = visible;
+  setup.toggle.querySelector("[data-eye-hide]").hidden = !visible;
+  setup.toggle.setAttribute("aria-pressed", String(visible));
+  setup.toggle.dataset.i18nSetupAria = visible ? "hide" : "show";
+  setup.toggle.setAttribute("aria-label", FIRST_PASSWORD_COPY[ui.lang][setup.toggle.dataset.i18nSetupAria]);
+}
+
+function renderSetup() {
+  const copy = FIRST_PASSWORD_COPY[ui.lang];
+  for (const field of ["password", "confirm"]) {
+    const input = setup[field];
+    const key = setup.errors[field];
+    input.setAttribute("aria-invalid", String(Boolean(key)));
+    document.getElementById(input.id + "Error").textContent = copy[key] || "";
+  }
+  document.getElementById("setupPasswordHint").hidden = Boolean(setup.errors.password);
+  setup.status.textContent = copy[setup.message] || "";
+  setup.status.dataset.tone = setup.message && setup.message !== "saved" ? "error" : "info";
+  document.getElementById("setupSubmitLabel").textContent = setup.submit.disabled ? copy.saving : copy.save;
+}
+
+function setSetupBusy(busy) {
+  setup.submit.disabled = setup.signOut.disabled = setup.toggle.disabled = busy;
+  setup.password.readOnly = setup.confirm.readOnly = busy;
+  setup.submit.setAttribute("aria-busy", String(busy));
+  setup.submit.querySelector(".planner-login__spinner").hidden = !busy;
+  setup.submit.querySelector(".planner-login__submit-arrow").hidden = busy;
+  renderSetup();
+}
+
+function closeSetup() {
+  setup.form.reset();
+  setup.user = null;
+  setup.dialog.close();
+  setSetupBusy(false);
+}
+
+async function leaveSetup(key, tone) {
+  setup.submit.disabled = setup.signOut.disabled = true;
+  await signOut(services.auth).catch(() => {});
+  closeSetup();
+  setStatus(key, tone);
+  elements.emailInput.focus();
+}
+
+async function handlePasswordSetup(event) {
+  event.preventDefault();
+  if (setup.submit.disabled) return;
+  setSetupVisible(false);
+  const user = setup.user;
+  const password = setup.password.value;
+  setup.message = null;
+  setup.errors = validateNewPassword({ password, confirm: setup.confirm.value });
+  if (setup.errors.password || setup.errors.confirm) {
+    renderSetup();
+    (setup.errors.password ? setup.password : setup.confirm).focus();
+    return;
+  }
+
+  setSetupBusy(true);
+  let alreadyDone = false;
+  try {
+    await saveNewPassword(user, password);
+  } catch (error) {
+    const key = errorKeyForCode(error.code);
+    if (key === "reauth") return leaveSetup("passwordReauth", "info");
+    if (key) {
+      setup.message = key;
+      setSetupBusy(false);
+      return;
+    }
+    alreadyDone = true;
+  }
+
+  setup.message = "saved";
+  renderSetup();
+  try {
+    if (alreadyDone) await user.getIdToken(true);
+    const fresh = alreadyDone ? user : (await signInWithEmailAndPassword(services.auth, user.email, password)).user;
+    closeSetup();
+    await finishLogin(fresh);
+  } catch (error) {
+    if (setup.dialog.open) closeSetup();
+    setStatus(signInErrorKey(error.code), "error");
+    elements.emailInput.focus();
   }
 }
 
@@ -205,10 +352,12 @@ function toggleLanguage() {
     window.history.replaceState(window.history.state, "", url);
   }
   applyStaticCopy(document, ui.lang);
+  applyPasswordSetupCopy(document, ui.lang);
   renderDynamicCopy();
 }
 
 function renderDynamicCopy() {
+  renderSetup();
   const copy = loginCopy(ui.lang, surface());
   const visible = elements.passwordInput.type === "text";
   elements.passwordToggle?.setAttribute("aria-label", visible ? copy.hidePassword : copy.showPassword);

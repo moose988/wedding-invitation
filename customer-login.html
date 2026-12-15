@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&family=IBM+Plex+Sans+Arabic:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./dashboard-login.css?v=20261215-login-redesign-2" />
+    <link rel="stylesheet" href="./dashboard-login.css?v=20261216-first-password-1" />
     <link rel="stylesheet" href="./skeleton.css?v=1" />
   </head>
   <body class="planner-login-page customer-login-page" data-account-surface="customer">
@@ -208,10 +208,63 @@
         </div>
         <p class="planner-login__form-note"><span data-i18n="switchPrompt">Part of the QD team?</span> <a href="./dashboard-login.html" data-i18n="switchLink">Administrator sign in</a></p>
       </section>
+      <dialog class="first-password" id="passwordSetupDialog" aria-labelledby="passwordSetupTitle" aria-describedby="passwordSetupBody">
+        <form class="first-password__form" id="passwordSetupForm" method="post" novalidate>
+          <span class="first-password__badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 19 4m-3 3 2.5 2.5M14 9l2 2"/></svg></span>
+          <h2 id="passwordSetupTitle" data-i18n-setup="title"></h2>
+          <p class="first-password__body" id="passwordSetupBody" data-i18n-setup="body"></p>
+          <div class="planner-login__field">
+            <label class="planner-login__label" for="setupPassword" data-i18n-setup="newLabel"></label>
+            <div class="planner-login__password-wrap">
+              <input class="planner-login__input" id="setupPassword" name="newPassword" type="password"
+                autocomplete="new-password" dir="ltr" enterkeyhint="next" aria-describedby="setupPasswordError setupPasswordHint" />
+              <button
+                class="planner-login__password-toggle"
+                type="button"
+                data-setup-toggle
+                aria-controls="setupPassword"
+                data-i18n-setup-aria="show"
+                aria-pressed="false"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-show>
+                  <path d="M2.5 12s3.3-6 9.5-6 9.5 6 9.5 6-3.3 6-9.5 6-9.5-6-9.5-6Z" />
+                  <circle cx="12" cy="12" r="2.7" />
+                </svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-eye-hide hidden>
+                  <path d="m3 3 18 18M10.6 6.2A10.5 10.5 0 0 1 12 6c6.2 0 9.5 6 9.5 6a15 15 0 0 1-3.1 3.7M6.2 6.3C3.8 8 2.5 12 2.5 12s3.3 6 9.5 6c1.1 0 2.1-.2 3-.5" />
+                </svg>
+              </button>
+            </div>
+            <p class="first-password__hint" id="setupPasswordHint" data-i18n-setup="hint"></p>
+            <p class="planner-login__field-error" id="setupPasswordError"></p>
+          </div>
+          <div class="planner-login__field">
+            <label class="planner-login__label" for="setupConfirm" data-i18n-setup="confirmLabel"></label>
+            <div class="planner-login__password-wrap">
+              <input class="planner-login__input" id="setupConfirm" name="confirmPassword" type="password"
+                autocomplete="new-password" dir="ltr" enterkeyhint="done" aria-describedby="setupConfirmError" />
+            </div>
+            <p class="planner-login__field-error" id="setupConfirmError"></p>
+          </div>
+          <p class="first-password__status" id="setupStatus" role="status" aria-live="polite"></p>
+          <button class="planner-login__submit" type="submit" id="setupSubmit">
+            <span id="setupSubmitLabel" data-i18n-setup="save"></span>
+            <span class="planner-login__submit-icon" aria-hidden="true">
+              <svg class="planner-login__spinner" viewBox="0 0 24 24" aria-hidden="true" focusable="false" hidden>
+                <circle cx="12" cy="12" r="9" />
+              </svg>
+              <svg class="planner-login__submit-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M5 12h14m-6-6 6 6-6 6" />
+              </svg>
+            </span>
+          </button>
+          <button type="button" class="first-password__signout" id="setupSignOut" data-i18n-setup="signOut"></button>
+        </form>
+      </dialog>
     </main>
 
-    <script type="module" src="./login-i18n.js?v=20261215-login-redesign-2"></script>
-    <script type="module" src="./dashboard-login.js?v=20261215-login-redesign-2"></script>
+    <script type="module" src="./login-i18n.js?v=20261216-first-password-1"></script>
+    <script type="module" src="./dashboard-login.js?v=20261216-first-password-1"></script>
     <script type="module" src="./action-feedback.js"></script>
   </body>
 </html>

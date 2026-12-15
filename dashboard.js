@@ -1,3 +1,4 @@
+import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import {
   addDoc,
   collection,
@@ -975,6 +976,7 @@ async function init() {
 
   state.unsubAuth?.();
   state.unsubAuth = onAuthStateChanged(state.services.auth, async (user) => {
+    if (user && await gateNewPassword(user)) return;
     const previousUserId = state.currentUser?.uid || "";
     if (previousUserId && user?.uid !== previousUserId) {
       clearInvitationTokenCache();

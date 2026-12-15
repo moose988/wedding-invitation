@@ -1,3 +1,4 @@
+import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import { runFromEvent } from "./action-feedback.js";
 import {
   collection,
@@ -122,6 +123,7 @@ async function init() {
 }
 
 async function handleAuthChange(user) {
+  if (user && await gateNewPassword(user)) return;
   if (state.authStateSeen && state.currentUser?.uid === user?.uid && (state.permissions || !user)) return;
   state.authStateSeen = true;
   state.currentUser = user || null;

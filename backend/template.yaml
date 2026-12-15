@@ -30,6 +30,25 @@ Parameters:
     Description: SNS topic every alarm notifies. Required, so a failed backup always reaches someone.
   # Provisional until the load test. Normal use is a few guest deletes a minute even in a busy room.
   PhotoPurgeAlarmThreshold: { Type: Number, Default: 1000, Description: Guest photo purges in 5 minutes that raise the delete-volume alarm. }
+  # Forgotten album code by email (and owner alert mails). OFF by default: the API answers 503 RESET_DISABLED and sends no
+  # mail until this is "true", the link base is a plain https page, and SES is out of the sandbox with the domain verified.
+  # aws cloudformation deploy does not keep earlier parameter values, so deploys that should keep it on must pass it again.
+  ForgotCodeEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: 'true turns on the email reset of a forgotten album code. Keep false until SES is approved and verified.'
+  ResetLinkBase:
+    Type: String
+    Default: 'https://events.qdsystems.ae/photo-bucket-reset.html'
+    AllowedPattern: '^https://[^?#\s]+$'
+    Description: Page the reset link points to. Plain https, no query or fragment (the API refuses anything else and stays off).
+  SesRegion: { Type: String, Default: eu-north-1, AllowedPattern: '^[a-z]{2}-[a-z]+-[0-9]$', Description: Region of the SES identity. }
+  MailFrom:
+    Type: String
+    Default: 'QD Events <no-reply@qdsystems.ae>'
+    Description: From address of reset and alert mail. Must be on the verified domain identity below.
+  MailDomain: { Type: String, Default: qdsystems.ae, Description: The verified SES domain identity the function may send from. }
 Resources:
   # RetainExceptOnCreate: if the very first deploy fails, rollback removes these (they hold no data yet) so a redeploy is
   # not blocked by leftovers. Once created they are retained like Retain. Deletion protection on the table is switched on
@@ -250,9 +269,16 @@ Resources:
           GUEST_TOKEN_SECRET: !Sub '{{resolve:secretsmanager:${GuestTokenSecret}:SecretString}}'
           ADMIN_UIDS: !Ref AdminUids
           PHOTO_PURGE_FUNCTION: !Ref PhotoPurgeFunction
+          FORGOT_CODE_ENABLED: !Ref ForgotCodeEnabled
+          RESET_LINK_BASE: !Ref ResetLinkBase
+          SES_REGION: !Ref SesRegion
+          MAIL_FROM: !Ref MailFrom
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - Statement:
+            # Reset and alert mail only: SES v2 SendEmail on the one domain identity, no configuration set is used. Harmless
+            # while the feature is off. No ses:SendRawEmail, no other identity, no wildcard.
+            - { Effect: Allow, Action: [ses:SendEmail], Resource: !Sub 'arn:aws:ses:${SesRegion}:${AWS::AccountId}:identity/${MailDomain}' }
             # No version deletion here: delete markers only. Permanent guest deletes go through PhotoPurgeFunction below.
             - { Effect: Allow, Action: [s3:GetObject, s3:PutObject, s3:DeleteObject], Resource: !Sub 'arn:aws:s3:::pbs-${Stage}-${AWS::AccountId}-${AWS::Region}/*' }
             # ListBucket makes a missing key answer 404 rather than 403.

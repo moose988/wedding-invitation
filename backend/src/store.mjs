@@ -37,6 +37,8 @@ const lockEvent = (lock, event) => ({
   values: { ':ev': [...(lock.events || []), event].slice(-20), ':seq1': (lock.eventSeq || 0) + 1, ...(lock.eventSeq === undefined ? {} : { ':seq': lock.eventSeq }) },
 });
 const stamp13 = t => String(t).padStart(13, '0');
+// Who may use an album code. A lock written before lock.owners existed (fix round 1) names only its setter.
+export const lockHolders = lock => lock?.owners ?? (lock?.setBy ? { [lock.setBy]: lock.setAt ?? 0 } : {});
 const HIDDEN = new Set(['pk', 'sk', 'gsi1pk', 'gsi1sk', 'gsi2pk', 'gsi2sk', 'gsi3pk', 'gsi3sk', 'gsi4pk', 'gsi4sk', 'ttl']);
 const strip = item => { if (!item) return item; const out = {}; for (const [k, v] of Object.entries(item)) if (!HIDDEN.has(k)) out[k] = v instanceof Set ? [...v] : v; return out; };
 // Every attribute is aliased as #name, so reserved words can never break an expression.
@@ -237,21 +239,25 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       return metaLoop(id, current => {
         const lock = current?.lock, fresh = lock && !current.owners?.has?.(uid);
         const ev = fresh ? lockEvent(lock, { type: 'owner-added-after-lock', uid, at: stamp }) : null;
-        const u = `ADD #owners :o SET #updatedAt = :t${ev ? ', #lock.#events = :ev, #lock.#eventSeq = :seq1' : ''}`;
+        const u = `ADD #owners :o, #ownersRev :one SET #updatedAt = :t${ev ? ', #lock.#events = :ev, #lock.#eventSeq = :seq1' : ''}`;
         const c = `attribute_exists(#pk) AND #status <> :deleting AND ${ev ? ev.cond : lock ? 'attribute_exists(#lock)' : 'attribute_not_exists(#lock)'}`;
         return [
-          { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':o': new Set([uid]), ':t': stamp, ':deleting': 'deleting', ...(ev ? ev.values : {}) } } },
+          { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':o': new Set([uid]), ':one': 1, ':t': stamp, ':deleting': 'deleting', ...(ev ? ev.values : {}) } } },
           { Put: { TableName: table, Item: ownerEdge(id, uid, `${stamp13(meta.createdAt)}#${id}`) } },
         ];
       });
     },
+    // A lock from before lock.owners existed gets the map written out here (its setter, minus the one removed), so the
+    // removal sticks the same way.
     removeOwner(id, uid, stamp) {
       return metaLoop(id, current => {
-        const holds = current?.lock?.owners?.[uid] !== undefined;
-        const u = `DELETE #owners :o SET #updatedAt = :t${holds ? ' REMOVE #lock.#lockOwners.#u' : ''}`;
-        const c = `attribute_exists(#pk) AND #status <> :deleting AND ${holds ? 'attribute_exists(#lock.#lockOwners.#u)' : 'attribute_not_exists(#lock.#lockOwners.#u)'}`;
+        const lock = current?.lock, legacy = Boolean(lock) && !lock.owners;
+        const { [uid]: gone, ...kept } = lockHolders(lock), holds = !legacy && gone !== undefined;
+        const lockPart = legacy ? ', #lock.#lockOwners = :kept' : '', drop = holds ? ' REMOVE #lock.#lockOwners.#u' : '';
+        const u = `DELETE #owners :o ADD #ownersRev :one SET #updatedAt = :t${lockPart}${drop}`;
+        const c = `attribute_exists(#pk) AND #status <> :deleting AND ${legacy ? 'attribute_exists(#lock) AND attribute_not_exists(#lock.#lockOwners)' : holds ? 'attribute_exists(#lock.#lockOwners.#u)' : 'attribute_not_exists(#lock.#lockOwners.#u)'}`;
         return [
-          { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#lockOwners': 'owners', '#u': uid }, ExpressionAttributeValues: { ':o': new Set([uid]), ':t': stamp, ':deleting': 'deleting' } } },
+          { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: { ...names(u, c), '#lockOwners': 'owners', ...(legacy ? {} : { '#u': uid }) }, ExpressionAttributeValues: { ':o': new Set([uid]), ':one': 1, ':t': stamp, ':deleting': 'deleting', ...(legacy ? { ':kept': kept } : {}) } } },
           { Delete: { TableName: table, Key: { pk: pk(id), sk: `OWNER#${uid}` } } },
         ];
       });
@@ -350,10 +356,11 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
     },
     // Album lock: the `lock` map on META holds the hash, version, the owners who may use the code and the events for a
     // notice. Only its own fields are written, by path, so settings and a reset request written in between are never lost.
-    // Set is conditional on META not having changed since the owners were read, so the owners snapshot is exact.
-    setLock(id, lock, updatedAt) {
-      const u = 'SET #lock = :lock', c = `attribute_exists(#pk) AND attribute_not_exists(#lock) AND #status <> :deleting AND ${updatedAt === undefined ? 'attribute_not_exists(#updatedAt)' : '#updatedAt = :u'}`;
-      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':lock': lock, ':deleting': 'deleting', ...(updatedAt === undefined ? {} : { ':u': updatedAt }) } }));
+    // Set is conditional on ownersRev, which every owner add or remove bumps, not having moved since the owners were read,
+    // so the owners snapshot is exact even when both happen in the same millisecond.
+    setLock(id, lock, ownersRev) {
+      const u = 'SET #lock = :lock', c = `attribute_exists(#pk) AND attribute_not_exists(#lock) AND #status <> :deleting AND ${ownersRev === undefined ? 'attribute_not_exists(#ownersRev)' : '#ownersRev = :r'}`;
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':lock': lock, ':deleting': 'deleting', ...(ownersRev === undefined ? {} : { ':r': ownersRev }) } }));
     },
     getLockState,
     // Tries are counted three ways, all spent BEFORE the code is checked, in one transaction with a check that the caller
@@ -368,7 +375,7 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       for (let attempt = 0; attempt < attempts * 3; attempt++) {
         const meta = await getItem(metaKey(id)), lock = meta?.lock;
         if (!lock) throw conflict(null, [], 'unlocked');
-        if (lock.owners?.[uid] === undefined) throw conflict(null, [], 'notEligible');
+        if (lockHolders(lock)[uid] === undefined) throw conflict(null, [], 'notEligible');
         const capped = uid !== lock.setBy, { tries, budget, ceiling } = await getLockState(id, uid, { ceiling: capped });
         const refuse = (until, since) => { throw now - since < freshMs ? busy(new Error('tries in flight')) : Object.assign(conflict(null, [], 'lockedOut'), { lockedUntil: until }); };
         const t = { failed: tries?.failed || 0, lockouts: tries?.lockouts || 0, lockedUntil: tries?.lockedUntil || 0 };
@@ -377,11 +384,13 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
         const own = window(budget, daily), all = capped ? window(ceiling, shared) : null;
         const last = t.failed + 1 >= maxTries, lockedUntil = last ? now + lockoutFor(t.lockouts) : 0, entry = `${stamp13(now)}#${Math.floor(random() * 1e12).toString(36)}${attempt}`;
         const cas = (item, Item) => ({ Put: { TableName: table, Item: { ...Item, rev: (item?.rev || 0) + 1 }, ConditionExpression: item ? '#rev = :rev' : 'attribute_not_exists(#sk)', ExpressionAttributeNames: item ? { '#rev': 'rev' } : { '#sk': 'sk' }, ...(item ? { ExpressionAttributeValues: { ':rev': item.rev } } : {}) } });
-        const holder = '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)', holderNames = { '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', '#u': uid };
+        // An old lock without lock.owners: only its setter, and only while the map is still missing.
+        const legacy = !lock.owners, holder = legacy ? '#lock.#version = :v AND attribute_not_exists(#lock.#lockOwners) AND #lock.#setBy = :u' : '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)';
+        const holderNames = { '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', ...(legacy ? { '#setBy': 'setBy' } : { '#u': uid }) }, holderValues = { ':v': lock.version, ...(legacy ? { ':u': uid } : {}) };
         const ev = last ? lockEvent(lock, { type: 'lockout', uid, at: now }) : null;
         const metaPart = ev
-          ? { Update: { TableName: table, Key: metaKey(id), UpdateExpression: 'SET #lock.#events = :ev, #lock.#eventSeq = :seq1', ConditionExpression: `${holder} AND ${ev.cond}`, ExpressionAttributeNames: { ...holderNames, '#events': 'events', '#eventSeq': 'eventSeq' }, ExpressionAttributeValues: { ':v': lock.version, ...ev.values } } }
-          : { ConditionCheck: { TableName: table, Key: metaKey(id), ConditionExpression: holder, ExpressionAttributeNames: holderNames, ExpressionAttributeValues: { ':v': lock.version } } };
+          ? { Update: { TableName: table, Key: metaKey(id), UpdateExpression: 'SET #lock.#events = :ev, #lock.#eventSeq = :seq1', ConditionExpression: `${holder} AND ${ev.cond}`, ExpressionAttributeNames: { ...holderNames, '#events': 'events', '#eventSeq': 'eventSeq' }, ExpressionAttributeValues: { ...holderValues, ...ev.values } } }
+          : { ConditionCheck: { TableName: table, Key: metaKey(id), ConditionExpression: holder, ExpressionAttributeNames: holderNames, ExpressionAttributeValues: holderValues } };
         const ttl = Math.ceil((now + dayMs) / 1000) + 3600;
         try {
           await once(new TransactWriteCommand({ TransactItems: [
@@ -410,6 +419,8 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
           try { await send(new UpdateCommand({ TableName: table, Key, UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':s': item.spent.filter(e => e !== entry), ':next': item.rev + 1, ':rev': item.rev } })); return; }
           catch (error) { if (!error.conflict) throw error; }
         }
+        // Given up: the entry stays counted as a wrong code, which errs on the safe side. No account, entry or code here.
+        console.warn(JSON.stringify({ albumLockRefundGaveUp: true, bucketId: id, counter: Key.pk.startsWith('UID#') ? 'budget' : 'ceiling', attempts }));
       }));
     },
     // A new hash and the next version, which kills every unlock token. Who set it, who may use it and the reset email stay.

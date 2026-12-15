@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { purgeSongFiles } from './files.mjs';
 import { HttpError, LIMITS, LOCK, SONG_MAX_BYTES, assertPhotoHeader, checkCode, hashCode, lockoutMs, openCursor, sealCursor, signUnlockToken, validCode, verifyUnlockToken, cleanGuestName, hasJpegEnd, id3Skip, looksLikeMp3, songKey, songUploadKey, validEventId, cleanDetails, newBucketId, objectKeys, signGuestToken, validBucketId, validId, validUid, verifyGuestToken } from './lib.mjs';
 import { BUCKET_SIZES_GB, DEFAULT_DEMO_EXPIRY_HOURS, DEMO_EXPIRY_HOURS, DEMO_SIZE_GB, bytesForGb, isAllowedSize, overdueInfo } from './sizes.mjs';
-import { DEMO_SHARDS, SHARDS } from './store.mjs';
+import { DEMO_SHARDS, SHARDS, lockHolders } from './store.mjs';
 
 const reply = (statusCode, body, headers = {}) => ({ statusCode, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }, body: body === undefined ? '' : JSON.stringify(body) });
 const publicPhoto = p => ({ id: p.id, bucketId: p.bucketId, contributorId: p.contributorId, name: p.name, source: p.source, size: p.size, createdAt: p.createdAt, updatedAt: p.updatedAt, revision: p.revision });
@@ -231,11 +231,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   const lockedOut = until => { const seconds = Math.max(1, Math.ceil((until - now()) / 1000)); return Object.assign(new HttpError(429, 'Too many wrong codes. Try again later.', 'ALBUM_LOCKED_OUT', String(seconds)), { extra: { retryAfter: seconds, lockedOutUntil: until } }); };
   const tryRules = () => ({ now: now(), maxTries: LOCK.maxTries, lockoutFor: lockoutMs, daily: LOCK.dailyFailures, shared: LOCK.sharedFailures, dayMs: LOCK.dayMs, freshMs: LOCK.freshMs });
   const unlockFor = (a, bid, lock) => signUnlockToken(secret, { bucketId: bid, uid: a.uid, version: lock.version, hash: lock.hash }, now());
-  const unlocked = (a, meta, headers) => verifyUnlockToken(secret, headers['x-album-unlock'], { bucketId: meta.bucketId, uid: a.uid, version: meta.lock.version, hash: meta.lock.hash }, now());
-  // Who may use a code: owners listed when it was set (lock.owners), never platform admins, and only while still listed.
-  // With no code yet, any listed owner who is not an admin may set one.
+  // A token only opens the album while its account may still use the code: one issued before the owner was removed
+  // stays dead after they are added back.
+  const unlocked = (a, meta, headers) => mayUseCode(a, meta) && verifyUnlockToken(secret, headers['x-album-unlock'], { bucketId: meta.bucketId, uid: a.uid, version: meta.lock.version, hash: meta.lock.hash }, now());
+  // Who may use a code: owners listed when it was set (lock.owners; its setter alone for a lock older than that map),
+  // never platform admins, and only while still listed. With no code yet, any listed owner who is not an admin may set one.
   const listed = (a, m) => a.role === 'owner' && !a.isAdmin && (m.owners || []).includes(a.uid);
-  const mayUseCode = (a, m) => listed(a, m) && (!m.lock || m.lock.owners?.[a.uid] !== undefined);
+  function mayUseCode(a, m) { return listed(a, m) && (!m.lock || lockHolders(m.lock)[a.uid] !== undefined); }
   // Only the caller's own counters, and the bucket's ceiling unless they set the code. The ceiling counts wrong codes and
   // is never reset by a success, so it says nothing about anyone unlocking.
   async function myLockout(a, m) {
@@ -281,8 +283,8 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (action === '') {
       if (!a.email) throw new HttpError(400, 'This account has no email address, so a forgotten code could not be reset.', 'NO_EMAIL');
       const hash = await hashCode(body.code);
-      // The owners who may use the code are the ones listed now, admins left out. Set only lands if META did not change
-      // since that list was read, so it is exact; on a change, read again.
+      // The owners who may use the code are the ones listed now, admins left out. Set only lands if no owner was added or
+      // removed since that list was read (ownersRev), so it is exact; on a change, read again.
       for (let attempt = 0, m = meta; attempt < 3; attempt++, m = await store.getMeta(bid, { consistent: true })) {
         if (!m || m.status === 'deleting') throw noBucket();
         if (m.lock) throw new HttpError(409, 'This album already has a code.', 'ALREADY_LOCKED');
@@ -290,7 +292,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
         // The version starts at the time it is set; tokens are also bound to the hash's random salt.
         const stamp = now(), owners = Object.fromEntries((m.owners || []).filter(uid => !adminUids.includes(uid)).map(uid => [uid, stamp]));
         const lock = { hash, version: stamp, email: a.email, setBy: a.uid, setAt: stamp, owners, events: [], eventSeq: 0 };
-        try { await store.setLock(bid, lock, m.updatedAt); return { locked: true, ...unlockFor(a, bid, lock) }; }
+        try { await store.setLock(bid, lock, m.ownersRev); return { locked: true, ...unlockFor(a, bid, lock) }; }
         catch (error) { if (!error.conflict) throw error; }
       }
       throw new HttpError(409, 'This changed in the meantime. Please reload and try again.', 'CONFLICT');

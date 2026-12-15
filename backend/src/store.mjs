@@ -42,6 +42,17 @@ const lockEvent = (lock, event) => ({
 const stamp13 = t => String(t).padStart(13, '0');
 // Who may use an album code. A lock written before lock.owners existed (fix round 1) names only its setter.
 export const lockHolders = lock => lock?.owners ?? (lock?.setBy ? { [lock.setBy]: lock.setAt ?? 0 } : {});
+// Check the same holder and version at both try reservation and final mutation.
+function holderCondition(lock, uid) {
+  const legacy = !lock.owners;
+  return {
+    ConditionExpression: legacy
+      ? '#lock.#version = :v AND attribute_not_exists(#lock.#lockOwners) AND #lock.#setBy = :u'
+      : '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)',
+    ExpressionAttributeNames: { '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', ...(legacy ? { '#setBy': 'setBy' } : { '#u': uid }) },
+    ExpressionAttributeValues: { ':v': lock.version, ...(legacy ? { ':u': uid } : {}) },
+  };
+}
 const HIDDEN = new Set(['pk', 'sk', 'gsi1pk', 'gsi1sk', 'gsi2pk', 'gsi2sk', 'gsi3pk', 'gsi3sk', 'gsi4pk', 'gsi4sk', 'ttl']);
 const strip = item => { if (!item) return item; const out = {}; for (const [k, v] of Object.entries(item)) if (!HIDDEN.has(k)) out[k] = v instanceof Set ? [...v] : v; return out; };
 // Every attribute is aliased as #name, so reserved words can never break an expression.
@@ -391,13 +402,8 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
         const own = window(budget, daily), all = capped ? window(ceiling, shared) : null;
         const last = t.failed + 1 >= maxTries, lockedUntil = last ? now + lockoutFor(t.lockouts) : 0, entry = `${stamp13(now)}#${Math.floor(random() * 1e12).toString(36)}${attempt}`;
         const cas = (item, Item) => ({ Put: { TableName: table, Item: { ...Item, rev: (item?.rev || 0) + 1 }, ConditionExpression: item ? '#rev = :rev' : 'attribute_not_exists(#sk)', ExpressionAttributeNames: item ? { '#rev': 'rev' } : { '#sk': 'sk' }, ...(item ? { ExpressionAttributeValues: { ':rev': item.rev } } : {}) } });
-        // An old lock without lock.owners: only its setter, and only while the map is still missing.
-        const legacy = !lock.owners, holder = legacy ? '#lock.#version = :v AND attribute_not_exists(#lock.#lockOwners) AND #lock.#setBy = :u' : '#lock.#version = :v AND attribute_exists(#lock.#lockOwners.#u)';
-        const holderNames = { '#lock': 'lock', '#version': 'version', '#lockOwners': 'owners', ...(legacy ? { '#setBy': 'setBy' } : { '#u': uid }) }, holderValues = { ':v': lock.version, ...(legacy ? { ':u': uid } : {}) };
-        const ev = last ? lockEvent(lock, { type: 'lockout', uid, at: now }) : null;
-        const metaPart = ev
-          ? { Update: { TableName: table, Key: metaKey(id), UpdateExpression: 'SET #lock.#events = :ev, #lock.#eventSeq = :seq1', ConditionExpression: `${holder} AND ${ev.cond}`, ExpressionAttributeNames: { ...holderNames, '#events': 'events', '#eventSeq': 'eventSeq' }, ExpressionAttributeValues: { ...holderValues, ...ev.values } } }
-          : { ConditionCheck: { TableName: table, Key: metaKey(id), ConditionExpression: holder, ExpressionAttributeNames: holderNames, ExpressionAttributeValues: holderValues } };
+        // Reserve the last try now. Only a wrong code confirms the lockout.
+        const metaPart = { ConditionCheck: { TableName: table, Key: metaKey(id), ...holderCondition(lock, uid) } };
         const ttl = Math.ceil((now + dayMs) / 1000) + 3600;
         try {
           await once(new TransactWriteCommand({ TransactItems: [
@@ -406,13 +412,36 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
             cas(budget, { ...budgetKey(uid), spent: [...own, entry], ttl }),
             ...(capped ? [cas(ceiling, { ...ceilingKey(id), spent: [...all, entry], ttl })] : []),
           ] }));
-          return { lock: strip(lock), entry, capped, lockedUntil, triesLeft: Math.min(last ? 0 : maxTries - t.failed - 1, daily - own.length - 1, capped ? shared - all.length - 1 : Infinity) };
+          return { lock: strip(lock), entry, capped, lockedUntil, lockedAt: now, triesLeft: Math.min(last ? 0 : maxTries - t.failed - 1, daily - own.length - 1, capped ? shared - all.length - 1 : Infinity) };
         } catch (error) {
           if (error.busy) { await backoff(attempt); continue; }
           if (!error.conflict) throw error; // another try, an owner change or a code change got there first: read again
         }
       }
       throw busy(new Error('lock try retries exhausted'));
+    },
+    // A wrong try confirms the bucket's lockout even if a co-owner changed the code.
+    async recordLockout(id, uid, { lock, lockedAt, lockedUntil }) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const ev = lockEvent(lock, { type: 'lockout', uid, at: lockedAt });
+        const u = 'SET #lock.#events = :ev, #lock.#eventSeq = :seq1';
+        try {
+          await once(new TransactWriteCommand({ TransactItems: [
+            { ConditionCheck: { TableName: table, Key: lockTryKey(id, uid), ConditionExpression: '#lockedAt = :at AND #lockedUntil = :until',
+              ExpressionAttributeNames: names('#lockedAt #lockedUntil'), ExpressionAttributeValues: { ':at': lockedAt, ':until': lockedUntil } } },
+            { Update: { TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: ev.cond,
+              ExpressionAttributeNames: names(u, ev.cond), ExpressionAttributeValues: ev.values } },
+          ] }));
+          return ev.values[':ev'];
+        } catch (error) {
+          if (error.busy) { await backoff(attempt); continue; }
+          if (!error.conflict) throw error;
+          const [meta, tries] = await Promise.all([getItem(metaKey(id)), getItem(lockTryKey(id, uid))]);
+          if (!meta?.lock || tries?.lockedAt !== lockedAt || tries.lockedUntil !== lockedUntil) return null;
+          lock = meta.lock;
+        }
+      }
+      throw busy(new Error('lockout event retries exhausted'));
     },
     // After a right code: the caller's own counter starts over, and this one try goes back into their daily budget and
     // the bucket's ceiling. Only that entry: nothing anyone else spent, and nothing the caller spent before.
@@ -431,15 +460,17 @@ export function createStore({ client, table, random = Math.random, sleep = ms =>
       }));
     },
     // A new hash and the next version, which kills every unlock token. Who set it, who may use it and the reset email stay.
-    changeLock(id, version, hash) {
-      const u = 'SET #lock.#hash = :h, #lock.#version = :nv', c = '#lock.#version = :v';
-      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':h': hash, ':nv': version + 1, ':v': version } }));
+    changeLock(id, lock, uid, hash) {
+      const condition = holderCondition(lock, uid);
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), ...condition,
+        UpdateExpression: 'SET #lock.#hash = :h, #lock.#version = :nv',
+        ExpressionAttributeNames: { ...condition.ExpressionAttributeNames, '#hash': 'hash' },
+        ExpressionAttributeValues: { ...condition.ExpressionAttributeValues, ':h': hash, ':nv': lock.version + 1 } }));
     },
     // Resume restore-all after this deleted record: the same position listDeleted's own cursor would carry.
     deletedCursor: deletedId => Buffer.from(JSON.stringify({ sk: `DELETED#${deletedId}` })).toString('base64url'),
-    removeLock(id, version) {
-      const u = 'REMOVE #lock', c = '#lock.#version = :v';
-      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: u, ConditionExpression: c, ExpressionAttributeNames: names(u, c), ExpressionAttributeValues: { ':v': version } }));
+    removeLock(id, lock, uid) {
+      return send(new UpdateCommand({ TableName: table, Key: metaKey(id), UpdateExpression: 'REMOVE #lock', ...holderCondition(lock, uid) }));
     },
     // ---- Album code reset (W2) ----
     // A reset link: the whole lock.reset map is written at once (it is only ever ours). Conditional on the code's version

@@ -273,9 +273,16 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     }
     if (await checkCode(code, spent.lock.hash)) return spent;
     if (spent.lockedUntil) {
-      // This try set a lockout (recorded in lock.events): tell the owner, at most once an hour per bucket.
-      const day = now() - LOCK.dayMs, count = (spent.lock.events || []).filter(e => e.type === 'lockout' && e.at > day).length + 1;
-      await alertOwner({ ...meta, lock: spent.lock }, 'lockout', count);
+      let events;
+      try { events = await store.recordLockout(bid, a.uid, spent); }
+      catch (error) {
+        // The lockout is already committed even if its event could not be written.
+        if (!error.busy) throw error;
+      }
+      if (events) {
+        const day = now() - LOCK.dayMs, count = events.filter(e => e.type === 'lockout' && e.at > day).length;
+        await alertOwner({ ...meta, lock: spent.lock }, 'lockout', count);
+      }
       throw lockedOut(spent.lockedUntil);
     }
     throw Object.assign(new HttpError(403, 'That code is not right.', 'WRONG_CODE'), { extra: { triesLeft: spent.triesLeft } });
@@ -319,10 +326,10 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     if (action === 'unlock') { await store.clearLockTry(bid, a.uid, spent); return unlockFor(a, bid, lock); }
     if (action === 'change') {
       const next = { version: lock.version + 1, hash: await hashCode(body.newCode) };
-      await lockWrite(a, bid, spent, () => store.changeLock(bid, lock.version, next.hash), current => current?.version === next.version && current.hash === next.hash);
+      await lockWrite(a, bid, spent, () => store.changeLock(bid, lock, a.uid, next.hash), current => current?.version === next.version && current.hash === next.hash);
       return { locked: true, ...unlockFor(a, bid, next) };
     }
-    await lockWrite(a, bid, spent, () => store.removeLock(bid, lock.version), current => !current);
+    await lockWrite(a, bid, spent, () => store.removeLock(bid, lock, a.uid), current => !current);
     return { locked: false };
   }
 

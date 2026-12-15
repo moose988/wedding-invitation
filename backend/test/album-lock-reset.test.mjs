@@ -699,3 +699,58 @@ test('L2: every failed album lock mail raises an alarm on the shared alarm topic
   assert.deepEqual(alarm.Properties.AlarmActions, ['AlarmTopicArn']);
   assert.deepEqual([alarm.Properties.Threshold, alarm.Properties.ComparisonOperator, alarm.Properties.TreatMissingData], [0, 'GreaterThanThreshold', 'notBreaching']);
 });
+
+test('F0: a correct fifth try does not inflate the next lockout alert', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER]);
+  assert.equal((await wrong(h, id, 4)).body.triesLeft, 1);
+  assert.equal((await unlock(h, id, '2468')).status, 200);
+  assert.equal(h.mails.length, 0);
+  assert.equal((await wrong(h, id, 5)).body.code, 'ALBUM_LOCKED_OUT');
+  assert.equal(h.mails.length, 1);
+  assert.equal(h.mails[0].text, lockoutEmail({ count: 1 }).text);
+  assert.equal(h.lock(id).events.filter(e => e.type === 'lockout').length, 1);
+});
+
+test('F0: a co-owner changing the code after the last wrong try is reserved preserves the lockout alert', async () => {
+  const h = resetHarness(), { id } = await lockedBucket(h);
+  assert.equal((await wrong(h, id, 4)).body.triesLeft, 1);
+  const send = h.dynamo.send.bind(h.dynamo);
+  let change;
+  h.dynamo.send = async command => {
+    if (command.input.TransactItems?.[0].ConditionCheck?.Key.sk === `LOCKTRY#${CUSTOMER}`) {
+      h.dynamo.send = send;
+      change = await h.call('POST', `/b/${id}/lock/change`, { token: 'other-token', body: { code: '2468', newCode: '1357' } });
+    }
+    return send(command);
+  };
+  assert.equal((await wrong(h, id, 1)).body.code, 'ALBUM_LOCKED_OUT');
+  assert.equal(change?.status, 200);
+  assert.equal(h.lock(id).events?.filter(e => e.type === 'lockout').length, 1);
+  assert.equal(h.mails.length, 1);
+  assert.equal(h.mails[0].text, lockoutEmail({ count: 1 }).text);
+});
+
+for (const persistent of [false, true]) {
+  test(`lockout event stays 429 when TransactionConflict ${persistent ? 'exhausts retries' : 'happens once'}`, async () => {
+    const h = resetHarness(), { id } = await lockedBucket(h);
+    await wrong(h, id, LOCK.maxTries - 1);
+    const send = h.dynamo.send.bind(h.dynamo);
+    let writes = 0;
+    h.dynamo.send = async command => {
+      if (command.input.TransactItems?.[0].ConditionCheck?.Key.sk === `LOCKTRY#${CUSTOMER}`) {
+        writes++;
+        if (persistent || writes === 1) throw Object.assign(new Error('busy'), {
+          name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'TransactionConflict' }],
+        });
+      }
+      return send(command);
+    };
+    const result = await wrong(h, id, 1);
+    assert.equal(result.status, 429);
+    assert.equal(result.body.code, 'ALBUM_LOCKED_OUT');
+    assert.ok(writes > 1);
+    assert.equal((h.lock(id).events || []).filter(e => e.type === 'lockout').length, persistent ? 0 : 1);
+    assert.equal(h.mails.length, persistent ? 0 : 1);
+    if (!persistent) assert.equal(h.mails[0].text, lockoutEmail({ count: 1 }).text);
+  });
+}

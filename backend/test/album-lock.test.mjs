@@ -729,7 +729,7 @@ test('L-a: on an old lock, a co-owner removal planned before the setter\'s remov
 });
 test('L-a: on an old lock, a removal planned before the code was removed still lands, and writes no lock', async () => {
   const h = lockHarness(), id = await legacyLock(h, [CUSTOMER, 'other-uid']);
-  beforeRemoval(h, () => h.store.removeLock(id, h.lock(id).version));
+  beforeRemoval(h, () => h.store.removeLock(id, h.lock(id), CUSTOMER));
   await h.store.removeOwner(id, 'other-uid', h.now());
   assert.equal(h.lock(id), undefined, 'no lock map written back');
   assert.deepEqual([...h.meta(id).owners], [CUSTOMER]);
@@ -741,3 +741,35 @@ test('L-a: setter and co-owner removed in parallel on an old lock, over many rou
     assert.deepEqual(h.lock(id).owners, {}, `round ${round}`);
   }
 });
+
+for (const action of ['remove', 'change']) {
+  for (const legacy of [false, true]) {
+    test(`F0: ${action} rejects a ${legacy ? 'legacy non-setter' : 'removed owner'} after proof`, async () => {
+      const h = lockHarness();
+      const id = legacy ? await legacyLock(h, [CUSTOMER, 'other-uid']) : (await lockedBucket(h)).id;
+      const original = h.lock(id), send = h.dynamo.send.bind(h.dynamo);
+      let raced = false;
+      h.dynamo.send = async command => {
+        const update = command.input.UpdateExpression;
+        if (!raced && (update === 'REMOVE #lock' || update?.startsWith('SET #lock.#hash'))) {
+          raced = true;
+          if (legacy) {
+            // Same version, but the caller is no longer the legacy setter.
+            h.dynamo.put({ ...h.meta(id), lock: { ...original, setBy: 'other-uid' } });
+          } else {
+            await h.store.removeOwner(id, 'other-uid', h.now());
+          }
+        }
+        return send(command);
+      };
+      const r = await h.call('POST', `/b/${id}/lock/${action}`, {
+        token: legacy ? 'customer-token' : 'other-token', body: { code: '2468', newCode: '1357' },
+      });
+      assert.ok(raced);
+      assert.deepEqual([r.status, r.body.code], [409, 'LOCK_CHANGED']);
+      assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 423);
+      assert.equal(h.lock(id).hash, original.hash);
+      assert.equal(h.lock(id).version, original.version);
+    });
+  }
+}

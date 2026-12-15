@@ -300,7 +300,7 @@ test("unlocked customer cards open settings and restore without listing photos",
 });
 
 test("an owner lock while the final ZIP image is being read prevents download", async () => {
-  const { makeZip, splitZipParts, zipPartName } = await import("../photo-bucket/zip.js");
+  const { makeZip, checkedZip, saveToFolder, splitZipParts, zipPartName } = await import("../photo-bucket/zip.js");
   const started = Promise.withResolvers(), bytes = Promise.withResolvers();
   const downloads = [], button = { addEventListener(type, fn) { this[type] = fn; } };
   const status = { querySelector: () => null };
@@ -317,7 +317,7 @@ test("an owner lock while the final ZIP image is being read prevents download", 
       hideGalleryForLock;
     `);
   const lock = runInNewContext(script, {
-    document, online: true, started, bytes, makeZip, splitZipParts, zipPartName,
+    document, online: true, started, bytes, makeZip, checkedZip, saveToFolder, splitZipParts, zipPartName,
     runFromEvent: (_, work) => work(), friendlyError: String, download: blob => downloads.push(blob)
   });
   const pending = button.click();

@@ -196,6 +196,7 @@ export function ownerAdapterApi(user) {
     setPaused: (bucketId, paused) => api('POST', `/b/${validId(bucketId)}/pause`, { body: { paused: Boolean(paused) } }),
     // One page of 100 (no thumbnails). Thumbnails come from thumbnail(), through the page's queue.
     photosPage: (bucketId, cursor, order) => pageOf(api, bucketId, cursor, order),
+    checkAccess: bucketId => api('GET', `/b/${validId(bucketId)}/photos`, { query: { limit: 1 } }).then(() => true),
     allPhotos: (bucketId, contributor) => allOf(api, bucketId, contributor),
     async thumbnail(bucketId, photo) { return thumbnailFor(await token(), bucketId, photo, true); },
     async image(bucketId, photoId) { return blobFor(await token(), bucketId, photoId, 'image', true); },

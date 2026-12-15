@@ -11,7 +11,7 @@ import { confirmAction, copyWithFallback, runFromEvent } from '../action-feedbac
 import { escapeHtml as h } from '../invitations/shared/invitation-utils.js';
 import { decode, rotatedCanvas, cropRect, processImage } from './images.js';
 import { qrCanvas, canvasBlob } from './qr.js';
-import { download, makeZip, photoFilename, splitZipParts, zipPartName } from './zip.js';
+import { checkedZip, download, photoFilename, saveToFolder, splitZipParts, zipPartName } from './zip.js';
 import { createThumbQueue } from './thumb-queue.js';
 import { showPasscode } from './lock-screen.js';
 import { settleWithin } from './album-lock-copy.js';
@@ -121,7 +121,7 @@ function mountPrivacy() {
     onLockChange: locked => { if (locked) lockEpoch++; bucket = { ...bucket, locked }; }, onDone: text => message(text),
   });
 }
-const PHOTO_CALLS = ['photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
+const PHOTO_CALLS = ['checkAccess', 'photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
 function guardLock(base) {
   if (!base.unlock) return base;
   const guarded = { ...base };
@@ -252,7 +252,7 @@ function bindPhones() {
 }
 function renderOwner() {
   app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto" tabindex="-1">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header><div id="noticeSlot"></div>${frozenNotice()}${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p>
-  <div class="pb-owner-layout"><section aria-labelledby="galleryHeading"><div class="pb-section-head pb-gallery-head"><h2 id="galleryHeading">The photo collection</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar"><button type="button" id="zipButton">Download all as ZIP</button><button type="button" id="pauseButton">${bucket.paused ? 'Resume uploads' : 'Pause uploads'}</button>${bucket.canFreeze ? `<button type="button" id="freezeButton" class="pb-danger">${bucket.frozen ? 'Resume everything' : 'Pause everything'}</button>` : ''}${sortControl()}</div><p id="usageLine" class="pb-usage" role="status" hidden></p><p id="zipStatus" class="pb-subtle" role="status"></p><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div>
+  <div class="pb-owner-layout"><section aria-labelledby="galleryHeading"><div class="pb-section-head pb-gallery-head"><h2 id="galleryHeading">The photo collection</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar"><button type="button" id="zipButton">Download all photos</button><button type="button" id="pauseButton">${bucket.paused ? 'Resume uploads' : 'Pause uploads'}</button>${bucket.canFreeze ? `<button type="button" id="freezeButton" class="pb-danger">${bucket.frozen ? 'Resume everything' : 'Pause everything'}</button>` : ''}${sortControl()}</div><p id="usageLine" class="pb-usage" role="status" hidden></p><p id="zipStatus" class="pb-subtle" role="status"></p><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div>
   </section>
   <aside><section class="pb-panel pb-sharing" aria-labelledby="shareHeading"><h2 id="shareHeading">Invite their perspective</h2><div id="qrSlot" class="pb-qr-slot" role="status">Preparing QR code…</div><button type="button" id="copyLink">Copy guest link</button><a id="guestLink" class="pb-button" target="_blank" rel="noopener">Open guest page</a><button type="button" id="downloadQr">Download QR image</button><a class="pb-button" href="./photo-bucket-poster.html?bucket=${encodeURIComponent(bucket.id)}">Preview & print A5 card</a></section><div id="privacySlot"></div>
   ${detailsForm()}</aside></div>${dialogs()}`;
@@ -399,6 +399,7 @@ async function loadMorePhotos() {
 // With names off, customers get no contributor ids and the server refuses the contributor filter (403 NAMES_HIDDEN), so it is never applied.
 const filterAllowed = () => !(owner && bucket.showUploaderNames === false && !bucket.canAdmin);
 function visiblePhotos() { return filter && filterAllowed() ? photos.filter(p => p.contributorId === filter) : photos; }
+let zipRunning = false;
 function drawGallery() {
   const focused = document.activeElement?.closest('[data-photo]');
   const focusId = focused?.dataset.photo, focusAction = focused?.dataset.action;
@@ -411,7 +412,7 @@ function drawGallery() {
   $('#galleryState').hidden = Boolean(visible.length);
   $('#galleryState').innerHTML = filter ? '<strong>No photos from this contributor</strong>Choose Everyone to see the collection.' : `<strong>${owner ? 'The best moments are still to come' : 'Your story starts here'}</strong>${owner ? (online ? 'Share the guest link to start collecting photos.' : 'Share the guest link or add demo samples below.') : 'Take a photo or choose a favourite from your gallery.'}`;
   $('#gallery').innerHTML = visible.map(photo => `<article class="pb-tile"><button class="pb-image-button" type="button" data-photo="${h(photo.id)}" data-action="view" aria-label="Open photo by ${h(photo.name || 'Anonymous guest')}"><img ${photo.thumbnail ? `src="${thumb(photo.thumbnail)}"` : `data-thumb="${h(photo.id)}" class="pb-thumb-pending"`} alt="Event memory shared by ${h(photo.name || 'Anonymous guest')}" loading="lazy" width="240" height="300"></button><div class="pb-tile-body"><p dir="auto">${h(owner ? (photo.name || '') : (online ? 'Saved online' : 'Saved on this device'))}${photo.source === 'fixture' ? ' · Demo sample' : ''}</p><small class="pb-tile-time">${h(timeLabel(photo.createdAt))}</small><div class="pb-tile-actions"><button type="button" data-photo="${h(photo.id)}" data-action="${owner ? 'download' : 'edit'}">${owner ? 'Download' : 'Edit photo'}</button><button type="button" class="pb-danger" data-photo="${h(photo.id)}" data-action="delete" aria-label="Delete photo by ${h(photo.name || 'Anonymous guest')}">Delete</button></div></div></article>`).join('');
-  if (owner) $('#zipButton').disabled = !visible.length;
+  if (owner) $('#zipButton').disabled = zipRunning || !visible.length;
   watchThumbnails(); paintLoadMore();
   if (focusId) {
     const replacement = [...$('#gallery').querySelectorAll('[data-photo]')].find(n => n.dataset.photo === focusId && n.dataset.action === focusAction);
@@ -707,43 +708,108 @@ function bindOwner() {
   });
   listen('#downloadQr', 'click', async () => download(await canvasBlob($('#qrSlot canvas')), 'photo-bucket-qr.png'));
   listen('#zipButton', 'click', async () => {
+    if (zipRunning) return;
+    zipRunning = true;
     const epoch = lockEpoch;
     const signal = { get aborted() { return disposed || epoch !== lockEpoch; } };
     const button = $('#zipButton'); button.disabled = true; const status = $('#zipStatus');
+    const folder = online && typeof globalThis.showDirectoryPicker === 'function';
+    status.onclick = null;
     try {
-      // Online buckets page their gallery, so the ZIP reads the full list. Big buckets download in numbered parts.
       status.textContent = 'Preparing…';
+      let dir;
+      if (folder) {
+        try {
+          dir = await globalThis.showDirectoryPicker({ id: 'qd-photo-bucket', mode: 'readwrite' });
+        } catch (error) {
+          if (error.name !== 'AbortError') throw error;
+          status.textContent = '';
+          return;
+        }
+        if (signal.aborted) return;
+      }
       const list = adapter.allPhotos ? (await adapter.allPhotos(bucket.id, filterAllowed() ? filter : '')).sort(byTime) : visiblePhotos();
       if (signal.aborted) return;
+      if (dir) {
+        // A signed URL authorized before another owner locks the album may finish its read and write.
+        const { skipped } = await saveToFolder({
+          dir, photos: list, readBlob: p => adapter.image(bucket.id, p.id),
+          check: () => adapter.checkAccess(bucket.id), signal,
+          progress(done, total) { status.textContent = `Saving to your folder · ${done} of ${total} photos`; }
+        });
+        status.textContent = `All ${list.length} photos are in the folder you chose.` + (skipped ? ` ${skipped} were already there.` : '');
+        return;
+      }
       const parts = splitZipParts(list);
       // Progress goes to its own line, so the part buttons below it stay in place while a part is prepared.
       const progressLine = () => status.querySelector('#zipProgress') || status;
-      const run = async index => {
-        const blob = await makeZip(parts[index], p => adapter.image(bucket.id, p.id), (done, total) => { progressLine().textContent = `Preparing ${online ? '' : 'local '}ZIP${parts.length > 1 ? ` part ${index + 1} of ${parts.length}` : ''} · ${done} of ${total} photos`; }, signal);
+      const run = async (index, signal) => {
+        const read = p => adapter.image(bucket.id, p.id);
+        const check = () => adapter.checkAccess?.(bucket.id);
+        const progress = (done, total) => { progressLine().textContent = `Preparing ${online ? '' : 'local '}ZIP${parts.length > 1 ? ` part ${index + 1} of ${parts.length}` : ''} · ${done} of ${total} photos`; };
+        const blob = await checkedZip(parts[index], read, check, progress, signal);
         if (signal.aborted) throw new Error('ZIP creation cancelled.');
-        download(blob, zipPartName(index, parts.length)); progressLine().textContent = parts.length > 1 ? `Part ${index + 1} of ${parts.length} is ready in your downloads.` : 'Your ZIP is ready in your downloads.';
+        const released = download(blob, zipPartName(index, parts.length));
+        progressLine().textContent = parts.length > 1 ? `Part ${index + 1} of ${parts.length} is ready in your downloads.` : 'Your ZIP is ready in your downloads.';
+        return { released };
       };
-      if (parts.length <= 1) await run(0);
+      if (parts.length <= 1) await run(0, signal);
       else {
         // One tap downloads every part in turn (one ZIP in memory at a time); the numbered buttons stay for a single part.
-        status.innerHTML = `<strong>${list.length} photos are too many for one file, so they come in ${parts.length} numbered parts.</strong> <span id="zipPartsNote">Download them all at once, or one part at a time. Your browser may ask once to allow several downloads; choose Allow.</span><span id="zipProgress" class="pb-zip-progress" aria-live="polite"></span><span class="pb-zip-parts"><button type="button" class="pb-primary" data-zip-all="1">Download all ${parts.length} parts</button>${parts.map((part, i) => `<button type="button" data-zip-part="${i}">Download part ${i + 1} of ${parts.length} (${part.length} photos)</button>`).join('')}</span>`;
+        status.innerHTML = `<strong>${list.length} photos are too many for one file, so they come in ${parts.length} numbered parts.</strong> <span id="zipPartsNote">Your browser may ask once to allow several downloads. Choose Allow.</span><span id="zipProgress" class="pb-zip-progress" aria-live="polite"></span><span class="pb-zip-parts"><button type="button" class="pb-primary" data-zip-all="1" hidden>Continue downloading the remaining parts</button>${parts.map((part, i) => `<button type="button" data-zip-part="${i}">Download part ${i + 1} of ${parts.length} (${part.length} photos)</button>`).join('')}</span>`;
         const done = new Set(), partButton = i => status.querySelector(`[data-zip-part="${i}"]`), note = text => { const n = status.querySelector('#zipPartsNote'); if (n) n.textContent = text; };
-        const runPart = async i => { const b = partButton(i); b.disabled = true; const label = b.textContent; try { await run(i); done.add(i); b.textContent = `Part ${i + 1} done`; } catch (error) { b.disabled = false; b.textContent = label; throw error; } };
-        status.onclick = async event => {
-          const all = event.target.closest('[data-zip-all]'), one = event.target.closest('[data-zip-part]');
-          if (all) {
-            all.disabled = true;
-            try {
-              for (let i = 0; i < parts.length; i++) if (!done.has(i)) await runPart(i);
-              all.textContent = 'All parts downloaded'; note(`All ${parts.length} parts are in your downloads.`);
-            } catch (error) { all.disabled = false; all.textContent = 'Continue downloading the remaining parts'; note(`${friendlyError(error)} Parts already downloaded are kept.`); }
-            return;
+        const all = status.querySelector('[data-zip-all]');
+        const start = async one => {
+          zipRunning = true;
+          const epoch = lockEpoch;
+          const signal = { get aborted() { return disposed || epoch !== lockEpoch; } };
+          const runPart = async i => {
+            const result = await run(i, signal);
+            done.add(i);
+            partButton(i).textContent = `Download part ${i + 1} again`;
+            return result;
+          };
+          const controls = status.querySelectorAll('button');
+          controls.forEach(control => { control.disabled = true; });
+          button.disabled = true;
+          try {
+            if (one) await runPart(Number(one.dataset.zipPart));
+            else {
+              let previous;
+              for (let i = 0; i < parts.length; i++) {
+                if (done.has(i)) continue;
+                if (previous) await previous.released;
+                if (signal.aborted) throw new Error('ZIP creation cancelled.');
+                previous = await runPart(i);
+              }
+            }
+            if (done.size === parts.length) {
+              all.hidden = true;
+              note(`All ${parts.length} parts are ready. You can download any part again below.`);
+            }
+          } catch (error) {
+            all.hidden = done.size === parts.length;
+            note(`${friendlyError(error)} Parts already downloaded are kept.`);
+          } finally {
+            controls.forEach(control => { control.disabled = false; });
+            zipRunning = false;
+            button.disabled = zipRunning || !visiblePhotos().length;
           }
-          if (!one) return;
-          try { await runPart(Number(one.dataset.zipPart)); } catch (error) { note(friendlyError(error)); }
         };
+        status.onclick = event => {
+          const control = event.target.closest('[data-zip-all], [data-zip-part]');
+          if (!zipRunning && control && !control.disabled) return start(control === all ? null : control);
+        };
+        await start();
       }
-    } catch (error) { status.textContent = friendlyError(error); } finally { button.disabled = !visiblePhotos().length; }
+    } catch (error) {
+      status.textContent = folder
+        ? `${friendlyError(error)} Photos already saved stay in the folder. Press Download all photos again to continue.`
+        : friendlyError(error);
+    } finally {
+      zipRunning = false;
+      button.disabled = zipRunning || !visiblePhotos().length;
+    }
   });
 }
 function syncDetails() {

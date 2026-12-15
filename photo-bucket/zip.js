@@ -42,4 +42,67 @@ export async function makeZip(photos, readBlob, progress = () => {}, signal) {
   const end = header(22, [[0,0x06054b50,4],[8,photos.length,2],[10,photos.length,2],[12,centralSize,4],[16,offset,4]]);
   return new Blob([...parts, ...directory, end], { type: 'application/zip' });
 }
-export function download(blob, name) { const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30_000); }
+export async function saveToFolder({ dir, photos, readBlob, check, every = 25, progress = () => {}, signal }) {
+  let saved = 0, skipped = 0;
+  const checkCancelled = () => { if (signal?.aborted) throw new Error('Download cancelled.'); };
+  checkCancelled();
+  await check();
+  for (const photo of photos) {
+    checkCancelled();
+    const name = photoFilename(photo);
+    let existing;
+    try {
+      existing = await (await dir.getFileHandle(name)).getFile();
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error;
+    }
+    checkCancelled();
+    if (existing && existing.size === Number(photo.size)) {
+      skipped++;
+    } else {
+      const blob = await readBlob(photo);
+      checkCancelled();
+      const handle = await dir.getFileHandle(name, { create: true });
+      checkCancelled();
+      const writable = await handle.createWritable();
+      try {
+        checkCancelled();
+        await writable.write(blob);
+        checkCancelled();
+        await writable.close();
+      } catch (error) {
+        try { await writable.abort?.(); } catch { /* Preserve the original failure. */ }
+        throw error;
+      }
+      saved++;
+    }
+    const done = saved + skipped;
+    progress(done, photos.length, skipped);
+    checkCancelled();
+    if (done % every === 0) await check();
+  }
+  await check();
+  checkCancelled();
+  return { saved, skipped };
+}
+
+export async function checkedZip(photos, readBlob, check, progress, signal) {
+  const blob = await makeZip(photos, readBlob, progress, signal);
+  if (check) await check();
+  return blob;
+}
+
+export function download(blob, name) {
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  return new Promise(resolve => {
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      resolve();
+    }, 10_000);
+  });
+}

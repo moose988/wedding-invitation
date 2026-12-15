@@ -27,7 +27,7 @@ clear_failed_create "$REGION" "pbs-$STAGE"
 aws cloudformation package --region "$REGION" --template-file template.yaml --s3-bucket "${PACKAGE_BUCKET:?set PACKAGE_BUCKET to any S3 bucket in $REGION you own}" --output-template-file .packaged.yaml
 # The guest-token secret is generated and kept by the stack, so a redeploy does not sign guests out.
 aws cloudformation deploy --region "$REGION" --stack-name "pbs-$STAGE" --template-file .packaged.yaml --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
-  --parameter-overrides Stage="$STAGE" FirebaseProjectId="$PROJECT" AdminUids="$ADMIN_UIDS" AllowedOrigin="$ORIGIN" BackupBucketName="$BACKUP_BUCKET" BackupRegion="$BACKUP_REGION" AlarmTopicArn="$ALARM_TOPIC"
+  --parameter-overrides Stage="$STAGE" FirebaseProjectId="$PROJECT" AdminUids="$ADMIN_UIDS" AllowedOrigin="$ORIGIN" BackupBucketName="$BACKUP_BUCKET" BackupRegion="$BACKUP_REGION" AlarmTopicArn="$ALARM_TOPIC" ForgotCodeEnabled="${FORGOT_CODE_ENABLED:-false}"
 # Protection goes on only now that creation succeeded (see template.yaml, Table). Re-running it is harmless.
 TABLE=$(aws cloudformation describe-stacks --region "$REGION" --stack-name "pbs-$STAGE" --query "Stacks[0].Outputs[?OutputKey=='TableName'].OutputValue" --output text)
 aws dynamodb update-table --region "$REGION" --table-name "$TABLE" --deletion-protection-enabled >/dev/null

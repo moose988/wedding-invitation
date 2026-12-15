@@ -138,7 +138,7 @@ test('platform admins can never use the code, even when listed as owners, and ke
   const adminView = (await h.call('GET', `/b/${id}`, { token: 'admin-token' })).body;
   assert.deepEqual([adminView.locked, adminView.canUnlock, adminView.lockedOutUntil], [true, false, null]);
   assert.equal((await h.call('GET', `/b/${id}`, { token: 'customer-token' })).body.canUnlock, true);
-  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 423);
+  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 403);
   for (const [method, path, body] of [['GET', ''], ['GET', '/backups'], ['POST', '/backups/redrive', {}], ['POST', '/pause', { paused: false }], ['PUT', '/size', { gb: 20 }], ['POST', '/deleted/restore-all', {}]]) {
     assert.equal((await h.call(method, `/b/${id}${path}`, { token: 'admin-token', body })).status, 200, `${method} ${path}`);
   }
@@ -257,7 +257,7 @@ test('unlock tokens from another bucket, another account, an old version or past
   assert.equal((await gate(one.id, one.token)).status, 200);
   assert.equal((await gate(two.id, one.token)).body.code, 'ALBUM_LOCKED', 'wrong bucket');
   assert.equal((await gate(one.id, one.token, 'other-token')).body.code, 'ALBUM_LOCKED', 'wrong account');
-  assert.equal((await gate(one.id, one.token, 'admin-token')).body.code, 'ALBUM_LOCKED', 'wrong account (admin)');
+  assert.equal((await gate(one.id, one.token, 'admin-token')).body.code, 'STAFF_NO_PHOTOS', 'wrong account (admin)');
   assert.equal((await gate(one.id, one.token.slice(0, -3) + 'abc')).status, 423, 'tampered');
   assert.equal((await gate(one.id, one.guest.token)).status, 423, 'a guest token is not an unlock token');
   assert.equal((await h.call('GET', `/b/${one.id}/photos`, { token: one.token })).status, 401, 'an unlock token is not a sign-in');
@@ -278,8 +278,7 @@ test('every photo route is 423 without a token and works with one; other routes 
   const gated = [
     ['GET', '/photos', 'customer-token', 200], ['GET', '/photos/p3/url', 'customer-token', 200], ['GET', '/photos/p3/url?kind=thumb', 'customer-token', 200],
     ['GET', '/photos/missing/url', 'customer-token', 404], // without a token, a 423 hides whether the photo exists
-    ['DELETE', '/photos/p1', 'customer-token', 204], ['DELETE', '/photos/p2', 'admin-token', 423],
-    ['GET', '/deleted', 'admin-token', 423], [`POST`, `/deleted/${p1.deletedId}/restore`, 'admin-token', 423],
+    ['DELETE', '/photos/p1', 'customer-token', 204],
   ];
   for (const [method, route, token, status] of gated) {
     const [path, kind] = route.split('?kind='), query = kind ? { kind } : undefined;
@@ -767,9 +766,30 @@ for (const action of ['remove', 'change']) {
       });
       assert.ok(raced);
       assert.deepEqual([r.status, r.body.code], [409, 'LOCK_CHANGED']);
-      assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 423);
+      assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 403);
       assert.equal(h.lock(id).hash, original.hash);
       assert.equal(h.lock(id).version, original.version);
     });
   }
 }
+
+test('staff have counts and blind restore only on customer albums with or without a code', async () => {
+  const h = lockHarness(), { id, guest, token } = await lockedBucket(h);
+  const p = await photo(h, id, guest);
+  await backUp(h, p.imageKey);
+  const admin = { token: 'admin-token', unlock: token };
+  for (const locked of [true, false]) {
+    if (!locked) await h.call('POST', `/b/${id}/lock/remove`, { token: 'customer-token', body: { code: '2468' } });
+    const view = (await h.call('GET', `/b/${id}`, admin)).body;
+    assert.equal(view.locked, locked);
+    assert.equal(view.photoCount, 1);
+    assert.ok(view.usedBytes > 0);
+    assert.doesNotMatch(JSON.stringify(view), /Amelia|contributorId|uploadId|thumbnail|imageKey/);
+    for (const [method, path] of [['GET','photos'], ['GET','photos/p1/url'], ['DELETE','photos/p1'], ['POST','photos/p1/commit'], ['POST','uploads'], ['GET','deleted'], ['POST',`deleted/${p.deletedId}/restore`]]) {
+      const r = await h.call(method, `/b/${id}/${path}`, admin);
+      assert.deepEqual([r.status, r.body.code, r.body.error], [403, 'STAFF_NO_PHOTOS', 'QD staff cannot open customer photos.'], path);
+    }
+    assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token', unlock: token })).status, 204);
+    assert.deepEqual((await h.call('POST', `/b/${id}/deleted/restore-all`, admin)).body, { restored: 1, skipped: 0, nextCursor: null });
+  }
+});

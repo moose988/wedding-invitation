@@ -109,11 +109,13 @@ function renderBuckets() {
   }
   $("bucketList").innerHTML = rows.map(b => {
     const id = esc(b.id), overdue = bucketOverdue(b);
-    const badges = [overdue ? `<span class="status-badge status-badge--overdue">Overdue: over 48 hours past the event</span>` : "", b.demo ? `<span class="status-badge status-badge--demo">Demo</span>` : "", b.status === "deleting" ? `<span class="status-badge status-badge--deleting">Deleting</span>` : "", b.frozen ? `<span class="status-badge">Frozen</span>` : "", b.paused ? `<span class="status-badge">Paused</span>` : ""].join("");
+    const badges = [
+      b.locked ? `<span class="status-badge status-badge--locked">Locked by owner</span><span class="admin-meta album-lock-note">The owner turned on an album code. Photos are hidden from QD staff.</span>` : "",
+      overdue ? `<span class="status-badge status-badge--overdue">Overdue: over 48 hours past the event</span>` : "", b.demo ? `<span class="status-badge status-badge--demo">Demo</span>` : "", b.status === "deleting" ? `<span class="status-badge status-badge--deleting">Deleting</span>` : "", b.frozen ? `<span class="status-badge">Frozen</span>` : "", b.paused ? `<span class="status-badge">Paused</span>` : ""].join("");
     const usage = Number.isFinite(b.usedBytes) ? `${bytesText(b.usedBytes)} of ${b.limitGb ?? "?"} GB · ${b.photoCount ?? 0} photos` : "";
     const expiry = b.demo && b.expiresAt ? `<span class="countdown" data-expires="${esc(b.expiresAt)}">${esc(formatCountdown(b.expiresAt))}</span>` : "";
     return `<article class="wedding-card${overdue ? " wedding-card--overdue" : ""}"><div class="card-head"><div><h3 dir="auto">${esc(b.name || "Untitled bucket")}</h3><span class="category-badge">Photo Bucket</span></div></div><div class="admin-badges">${badges}</div><p class="admin-meta">${esc(b.date || "No date")} · ${esc(b.location || "No location")}</p><p class="admin-meta">${esc(usage)} ${expiry}</p>${b.demo ? "" : backupLine(b.id)}
-      <div class="card-actions admin-actions"><a class="open-button primary-button" href="./photo-bucket-manage.html?bucket=${encodeURIComponent(b.id)}">Manage photos</a><button class="secondary-button" data-bucket-action="customers" data-id="${id}" type="button">Customers</button><button class="secondary-button" data-bucket-action="deleted" data-id="${id}" type="button">Deleted photos</button>${b.demo ? "" : `<button class="secondary-button" data-bucket-action="redrive" data-id="${id}" type="button" ${buckets.retrying.has(b.id) || !(buckets.backups.get(b.id)?.failed || buckets.backups.get(b.id)?.pending) ? "disabled" : ""} title="Retries failed backups and any stuck as pending">${buckets.retrying.has(b.id) ? "Retrying backups…" : "Retry backups"}</button>`}<button class="secondary-button danger-text" data-bucket-action="delete" data-id="${id}" type="button">Delete bucket</button></div></article>`;
+      <div class="card-actions admin-actions"><a class="open-button primary-button" href="./photo-bucket-manage.html?bucket=${encodeURIComponent(b.id)}">${b.demo === true ? "Manage photos" : "Settings"}</a><button class="secondary-button" data-bucket-action="customers" data-id="${id}" type="button">Customers</button><button class="secondary-button" data-bucket-action="deleted" data-id="${id}" type="button">Deleted photos</button>${b.demo ? "" : `<button class="secondary-button" data-bucket-action="redrive" data-id="${id}" type="button" ${buckets.retrying.has(b.id) || !(buckets.backups.get(b.id)?.failed || buckets.backups.get(b.id)?.pending) ? "disabled" : ""} title="Retries failed backups and any stuck as pending">${buckets.retrying.has(b.id) ? "Retrying backups…" : "Retry backups"}</button>`}<button class="secondary-button danger-text" data-bucket-action="delete" data-id="${id}" type="button">Delete bucket</button></div></article>`;
   }).join("");
 }
 
@@ -197,8 +199,20 @@ function openBucketDelete(bucket) {
 
 const RESTORE_NOTES = { BACKUP_NOT_READY: "The backup is still being made. Try again in a few minutes.", PHOTO_EXISTS: "A photo with this file number already exists.", BUCKET_FULL: "The bucket is full. Increase its size first.", BACKUP_MISSING: "No backup exists for this photo, so it cannot be restored." };
 
+let stopDeletedChecks;
 async function openDeletedPhotos(bucket) {
-  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">Restoring puts the photo back using its saved <strong>quality 80 backup copy</strong>, not the original file. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus">Loading deleted photos…</p><div id="deletedList">${skeleton.rows(3, "Loading deleted photos…")}</div></div><footer><button class="secondary-button" type="button" data-dialog-close>Close</button></footer></div>`);
+  stopDeletedChecks?.();
+  const dialog = dialogShell("deletedDialog", `<div class="workspace-modal"><header><div><p class="workspace-kicker">Admin only</p><h2>Deleted photos: <bdi>${esc(bucket.name)}</bdi></h2></div><button class="icon-close" type="button" data-dialog-close aria-label="Close">×</button></header><div class="workspace-modal__body"><p class="admin-note">Restoring puts the photo back using its saved <strong>quality 80 backup copy</strong>, not the original file. It uses storage space again. Photos deleted by guests are permanent and are not listed.</p><p class="workspace-status" role="status" id="deletedStatus"></p>
+    <button class="primary-button" type="button" id="restoreAll">Restore all deleted photos</button>
+    <div id="restorePrompt" hidden>
+      <p>Restore all deleted photos? Photos that cannot come back are skipped.</p>
+      <div class="admin-actions">
+        <button class="primary-button" type="button" id="restoreConfirm">Confirm</button>
+        <button class="secondary-button" type="button" id="restoreCancel">Cancel</button>
+      </div>
+    </div>
+    <p class="workspace-status" role="status" id="restoreStatus"></p>
+    <div id="deletedList"></div></div><footer><button class="secondary-button" type="button" data-dialog-close>Close</button></footer></div>`);
   const status = dialog.querySelector("#deletedStatus"), list = dialog.querySelector("#deletedList");
   let records = [];
   const paint = () => {
@@ -209,19 +223,127 @@ async function openDeletedPhotos(bucket) {
       return `<tr><th scope="row">${esc(r.photoId)}</th><td dir="auto">${esc(r.name || "Untitled")}</td><td>${esc(timeText(r.deletedAt))}</td><td>${esc(r.actorRole || "")}</td><td>${note ? `<span class="admin-note">${note}</span>` : ""}<button class="secondary-button" type="button" data-restore="${esc(r.deletedId)}" ${restored || r.restorable === false ? "disabled" : ""} aria-label="Restore photo ${esc(r.photoId)}">Restore</button></td></tr>`;
     }).join("")}</tbody></table>` : "";
   };
-  try { records = await (await createOwnerAdapter(ctx.user)).deleted(bucket.id); paint(); }
-  catch (error) { list.innerHTML = ""; status.textContent = `Deleted photos could not load: ${error?.message || "network error"}.`; return; }
+  const restore = dialog.querySelector("#restoreAll"), prompt = dialog.querySelector("#restorePrompt");
+  const confirm = dialog.querySelector("#restoreConfirm"), progress = dialog.querySelector("#restoreStatus");
+  const paused = "This bucket is paused. Resume it first.";
+  let generation = 0;
+  const active = () => dialog.open && stopDeletedChecks === stop;
+  function recheck() {
+    if (bucket.demo === true && active() && !bucket.locked && !restore.disabled && document.visibilityState === "visible") return refresh();
+  }
+  function onClose() {
+    // A close event can arrive after the same dialog has reopened.
+    if (!dialog.open) stop();
+  }
+  function stop() {
+    generation++;
+    clearInterval(timer);
+    window.removeEventListener("focus", recheck);
+    document.removeEventListener("visibilitychange", recheck);
+    dialog.removeEventListener("close", onClose);
+    stopDeletedChecks = null;
+  }
+  stopDeletedChecks = stop;
+  const timer = setInterval(recheck, 30000);
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", recheck);
+  dialog.addEventListener("close", onClose);
+
+  function showLocked() {
+    generation++;
+    bucket.locked = true;
+    records = [];
+    list.innerHTML = "";
+    status.textContent = "This album is locked by its owner, so deleted photos cannot be listed. You can still bring them all back.";
+  }
+  async function refresh() {
+    if (!active()) return;
+    if (bucket.demo !== true) {
+      list.innerHTML = "";
+      status.textContent = "Photo names are never shown to QD staff. You can bring back all deleted photos at once.";
+      return;
+    }
+    const request = ++generation;
+    if (bucket.locked) return showLocked();
+    status.textContent = "Loading deleted photos…";
+    list.innerHTML = skeleton.rows(3, "Loading deleted photos…");
+    try {
+      const result = await (await createOwnerAdapter(ctx.user)).deleted(bucket.id);
+      if (!active() || request !== generation) return;
+      records = result;
+      if (bucket.locked) return showLocked();
+      paint();
+    } catch (error) {
+      if (!active()) return;
+      if (error?.code === "ALBUM_LOCKED") return showLocked();
+      if (request !== generation) return;
+      list.innerHTML = "";
+      status.textContent = error?.code === "BUCKET_FROZEN" ? paused : "Deleted photos could not load. Try again.";
+    }
+  }
+
+  let cursor = null, restored = 0, skipped = 0;
+  const counts = () => `Restored ${restored}, skipped ${skipped}`;
+  restore.addEventListener("click", () => {
+    restore.hidden = true;
+    prompt.hidden = false;
+    list.inert = true;
+    confirm.focus();
+  });
+  dialog.querySelector("#restoreCancel").addEventListener("click", () => {
+    prompt.hidden = true;
+    restore.hidden = list.inert = false;
+    restore.focus();
+  });
+  confirm.addEventListener("click", async () => {
+    if (restore.disabled) return;
+    prompt.hidden = restore.disabled = true;
+    restore.hidden = false;
+    progress.textContent = counts();
+    try {
+      const adapter = await createOwnerAdapter(ctx.user);
+      do {
+        const page = await adapter.restoreAllDeleted(bucket.id, cursor ? { cursor } : {});
+        restored += page.restored;
+        skipped += page.skipped;
+        cursor = page.nextCursor;
+        progress.textContent = counts();
+      } while (cursor);
+      progress.textContent = `${counts()}. Restore complete.`;
+      restored = skipped = 0;
+      restore.textContent = "Restore all deleted photos";
+    } catch (error) {
+      const message = error?.code === "BUCKET_FROZEN" ? paused : "Restore stopped. Check your connection and resume.";
+      progress.textContent = `${counts()}. ${message}`;
+      restore.textContent = "Resume restore";
+    } finally {
+      if (!bucket.locked) await refresh();
+      restore.disabled = list.inert = false;
+    }
+  });
+
+  restore.disabled = true;
+  await refresh();
+  if (!active()) return;
+  restore.disabled = false;
+  if (bucket.demo !== true) return;
   list.addEventListener("click", async click => {
     const button = click.target.closest("[data-restore]"); if (!button) return;
-    button.disabled = true; status.textContent = "Restoring…";
+    restore.disabled = list.inert = button.disabled = true; status.textContent = "Restoring…";
     try {
       const adapter = await createOwnerAdapter(ctx.user);
       const result = await adapter.restoreDeleted(bucket.id, button.dataset.restore);
-      records = await adapter.deleted(bucket.id);
-      paint();
+      await refresh();
+      if (bucket.locked || !list.querySelector("table")) return;
       status.textContent = result?.alreadyRestored ? "This photo was already restored." : "Photo restored from its quality 80 backup copy.";
     }
-    catch (error) { button.disabled = false; status.textContent = RESTORE_NOTES[error?.code] || error?.message || "The photo could not be restored."; }
+    catch (error) {
+      if (error?.code === "ALBUM_LOCKED") return showLocked();
+      button.disabled = false;
+      status.textContent = RESTORE_NOTES[error?.code] || error?.message || "The photo could not be restored.";
+    } finally {
+      restore.disabled = list.inert = false;
+    }
   });
 }
 

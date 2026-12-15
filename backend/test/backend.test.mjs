@@ -139,9 +139,9 @@ test('a page cursor cannot read another bucket or another guest', async () => {
   const across = await h.call('GET', `/b/${two.id}/photos`, { token: two.a.token, query: { cursor: first.body.nextCursor } });
   assert.ok(across.status === 200 ? across.body.items.every(p => p.bucketId === two.id) : across.status === 400);
   const forged = Buffer.from(JSON.stringify({ pk: `BUCKET#${one.id}`, sk: 'PHOTO#p1' })).toString('base64url');
-  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'admin-token', query: { cursor: forged } })).status, 400);
-  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'admin-token', query: { cursor: '!!!' } })).status, 400);
-  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'admin-token', query: { limit: '9999' } })).status, 400);
+  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'customer-token', query: { cursor: forged } })).status, 400);
+  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'customer-token', query: { cursor: '!!!' } })).status, 400);
+  assert.equal((await h.call('GET', `/b/${two.id}/photos`, { token: 'customer-token', query: { limit: '9999' } })).status, 400);
 });
 
 // ---------- authorization ----------
@@ -306,7 +306,7 @@ test('rule 1: a guest deleting their photo purges everything at once and leaves 
   assert.equal([...h.files.photos.keys()].filter(k => k.includes('/p1/')).length, 0);
   const t = counterTotals(h.dynamo, id); assert.equal(t.bytes, 0); assert.equal(t.photos, 0); assert.equal(t.backupBytes, 0);
   assert.equal(records(h, id, 'PHOTO#').length, 0); assert.equal(records(h, id, 'DELETED#').length, 0); assert.equal(records(h, id, 'TRASH#').length, 0);
-  assert.equal((await h.call('GET', `/b/${id}/deleted`, { token: 'admin-token' })).body.items.length, 0);
+  assert.equal((await h.call('GET', `/b/${id}/deleted`, { token: 'admin-token' })).body.code, 'STAFF_NO_PHOTOS');
   assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: a.token })).status, 204, 'idempotent');
   // Only the internal tombstone remains, it holds no name or contributor, and the sweep clears it.
   const [tomb] = records(h, id, 'TOMB#'); assert.deepEqual(Object.keys(tomb).sort(), ['gsi2pk', 'gsi2sk', 'pk', 'sk']);
@@ -353,10 +353,17 @@ test('race: a guest delete during a running backup leaves no backup copy', async
   assert.deepEqual((await backupAll(h, [p.imageKey])).batchItemFailures, []);
   assert.equal(h.files.backups.has(p.backupKey), false);
 });
-test('rules 2 and 3: owner and admin deletes hide the photo, release quota, write an audit record, keep the backup', async () => {
+test('demo buckets: owner and admin deletes hide the photo, release quota, write an audit record, keep the backup', async () => {
   let now = 1_800_000_000_000;
-  const h = harness({ clock: () => now }); const { id, a } = await ready(h);
+  const h = harness({ clock: () => now }); const { id, a } = await ready(h, { demo: true, gb: 1 });
   const p1 = await committed(h, id, a, 'p1'), p2 = await committed(h, id, a, 'p2');
+  const admin = { token: 'admin-token' };
+  const gallery = await h.call('GET', `/b/${id}/photos`, admin);
+  assert.equal(gallery.body.total, 2);
+  assert.equal(gallery.body.items[0].name, 'Amelia');
+  for (const kind of ['image', 'thumb']) {
+    assert.ok((await h.call('GET', `/b/${id}/photos/p1/url`, { ...admin, query: { kind } })).body.url);
+  }
   await backupAll(h, [p1.imageKey, p2.imageKey]);
   const backupBytes = counterTotals(h.dynamo, id).backupBytes; assert.ok(backupBytes > 0);
   assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204);
@@ -375,14 +382,22 @@ test('rules 2 and 3: owner and admin deletes hide the photo, release quota, writ
   const all = await pages(h.call, `/b/${id}/deleted`, { token: 'admin-token' }), byId = Object.fromEntries(all.map(r => [r.photoId, r]));
   assert.deepEqual([byId.p1.photoId, byId.p1.name, byId.p1.contributorId, byId.p1.actorUid, byId.p1.actorRole, byId.p1.deletedAt], ['p1', 'Amelia', a.contributorId, CUSTOMER, 'owner', now]);
   assert.deepEqual([byId.p2.actorUid, byId.p2.actorRole, byId.p2.restorable], ['admin-uid', 'admin', true]);
+});
+
+test('customer photo backups survive admin and demo sweeps', async () => {
+  let now = 1_800_000_000_000;
+  const h = harness({ clock: () => now }), { id, a } = await ready(h);
+  const p1 = await committed(h, id, a, 'p1');
+  await backupAll(h, [p1.imageKey]);
+  assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204);
   // Nothing expires these: no TTL on the record, and a very long time later it is all still there.
   assert.equal(records(h, id, 'DELETED#').every(r => r.ttl === undefined), true);
   now += 400 * 86400000;
   await createAdminSweep({ store: h.store, files: h.files, now: () => now })({}); await createDemoSweep({ store: h.store, files: h.files, now: () => now })({});
-  assert.ok(h.files.currentBackup(p1.backupKey)); assert.equal(records(h, id, 'DELETED#').length, 2);
+  assert.ok(h.files.currentBackup(p1.backupKey)); assert.equal(records(h, id, 'DELETED#').length, 1);
 });
 test('customers and guests cannot read deleted records or restore', async () => {
-  const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   for (const token of ['customer-token', 'stranger-token', a.token]) {
     assert.equal((await h.call('GET', `/b/${id}/deleted`, { token })).status, 403, token);
@@ -393,7 +408,7 @@ test('customers and guests cannot read deleted records or restore', async () => 
   assert.equal((await h.call('GET', `/b/${id}/trash`, { token: 'admin-token' })).status, 404, 'the old route is gone');
 });
 test('restore brings back the quality-80 backup copy, charges quota, and keeps the audit trail', async () => {
-  const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]);
   const copy = h.files.currentBackup(p.backupKey);
   await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
@@ -419,7 +434,7 @@ test('restore brings back the quality-80 backup copy, charges quota, and keeps t
   assert.equal(h.files.backups.has(p.backupKey), false); assert.equal(records(h, id, 'DELETED#').length, 0);
 });
 test('restore refuses when the bucket has no room or a newer photo holds the id', async () => {
-  const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   const newer = await committed(h, id, a, 'p1');
   assert.equal((await h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })).body.code, 'PHOTO_EXISTS');
@@ -431,7 +446,7 @@ test('restore refuses when the bucket has no room or a newer photo holds the id'
 });
 test('race: an owner delete before the backup exists keeps the original until it does', async () => {
   let now = 1_800_000_000_000;
-  const h = harness({ clock: () => now }); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness({ clock: () => now }); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204);
   assert.ok(h.files.current(p.imageKey), 'the only copy is not hidden');
   assert.equal(counterTotals(h.dynamo, id).bytes, 0, 'quota released all the same');
@@ -451,7 +466,7 @@ test('race: an owner delete before the backup exists keeps the original until it
   assert.ok(h.files.current(p.imageKey));
 });
 test('race: an owner delete during a running backup keeps the copy and then hides the original', async () => {
-  const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   const encode = async buffer => { const out = await compress(buffer); assert.equal((await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' })).status, 204); return out; };
   assert.deepEqual((await backupAll(h, [p.imageKey], encode)).batchItemFailures, []);
   assert.ok(h.files.currentBackup(p.backupKey)); assert.equal(h.files.current(p.imageKey), null);
@@ -552,7 +567,7 @@ test('backup event racing its commit is retried, later orphans are dropped, S3 t
 });
 test('parallel restores: one wins, the photo stays visible and its image stays current', async () => {
   for (let run = 0; run < 5; run++) {
-    const h = harness({ dynamo: new FakeDynamo({ hold: () => 2 + Math.random() * 3 }) }); const { id, a } = await ready(h), p = await committed(h, id, a);
+    const h = harness({ dynamo: new FakeDynamo({ hold: () => 2 + Math.random() * 3 }) }); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
     await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
     const results = await Promise.all(Array.from({ length: 4 }, () => h.call('POST', `/b/${id}/deleted/${p.deletedId}/restore`, { token: 'admin-token' })));
     assert.equal(results.filter(r => r.status === 200).length, 1, JSON.stringify(results.map(r => r.status)));
@@ -563,7 +578,7 @@ test('parallel restores: one wins, the photo stays visible and its image stays c
   }
 });
 test('a restore refused because the bucket is full leaves the original hidden and logs a failed hide', async () => {
-  const h = harness(); const { id, a } = await ready(h), p = await committed(h, id, a);
+  const h = harness(); const { id, a } = await ready(h, { demo: true, gb: 1 }), p = await committed(h, id, a);
   await backupAll(h, [p.imageKey]); await h.call('DELETE', `/b/${id}/photos/p1`, { token: 'customer-token' });
   const real = h.store.restorePhoto; h.store.restorePhoto = async () => { throw Object.assign(new Error('c'), { conflict: true, reason: 'full' }); };
   const remove = h.files.remove; h.files.remove = async () => { throw Object.assign(new Error('x'), { name: 'SlowDown' }); };
@@ -736,7 +751,7 @@ test('uploader names on: guests name themselves when joining or uploading; owner
   assert.ok(owner.every(p => typeof p.contributorId === 'string'));
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'customer-token', query: { contributor: quiet.contributorId } })).body.items.length, 2);
 });
-test('uploader names off: customers get no names and nothing that tells contributors apart; admins and guests still do', async () => {
+test('uploader names off: customers get no names and nothing that tells contributors apart; guests still do', async () => {
   const h = harness(); const made = await h.createBucket({ showUploaderNames: false }), id = made.body.id;
   assert.equal(made.body.showUploaderNames, false);
   assert.equal((await h.createBucket({ showUploaderNames: 'no' })).status, 400);
@@ -750,7 +765,7 @@ test('uploader names off: customers get no names and nothing that tells contribu
   const filtered = await h.call('GET', `/b/${id}/photos`, { token: 'customer-token', query: { contributor: g.contributorId } });
   assert.equal(filtered.status, 403); assert.equal(filtered.body.code, 'NAMES_HIDDEN');
   const admin = await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' });
-  assert.equal(admin.body.items[0].name, 'Layla'); assert.equal(admin.body.items[0].contributorId, g.contributorId);
+  assert.equal(admin.body.code, 'STAFF_NO_PHOTOS');
   assert.equal((await h.call('GET', `/b/${id}/photos`, { token: g.token })).body.items[0].name, 'Layla', 'the guest sees their own');
   // Only an admin can switch it, through PATCH.
   const tried = await h.call('PATCH', `/b/${id}`, { token: 'customer-token', body: { showUploaderNames: true } });

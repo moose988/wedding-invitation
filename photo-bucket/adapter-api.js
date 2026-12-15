@@ -160,6 +160,7 @@ export function ownerAdapterApi(user) {
     backups: bucketId => api('GET', `/b/${validId(bucketId)}/backups`),
     redriveBackups: (bucketId, body = {}) => api('POST', `/b/${validId(bucketId)}/backups/redrive`, { body }),
     // Admin only. Items are DeletedRecord (deletedId, photoId = file number, restorable, restoredAt ...).
+    restoreAllDeleted: (bucketId, body = {}) => api('POST', `/b/${validId(bucketId)}/deleted/restore-all`, { body }),
     deleted: bucketId => allPages(cursor => api('GET', `/b/${validId(bucketId)}/deleted`, { query: { limit: 100, ...cursor } })),
     // The restored photo is the quality 80 backup copy, not the original.
     async restoreDeleted(bucketId, deletedId) {

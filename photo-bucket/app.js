@@ -58,6 +58,8 @@ async function boot() {
       const user = await requireOwnerSession(() => { disposed = true; revokeGallery(); app.replaceChildren(); document.querySelectorAll('dialog').forEach(d => d.close()); });
       adapter = guardLock(await createOwnerAdapter(user)); const id = new URLSearchParams(location.search).get('bucket');
       bucket = await adapter.get(validId(id));
+      if (disposed) return;
+      if (settingsOnly()) return renderSettings();
       // A locked album shows the passcode screen instead of the gallery until the owner enters the code.
       // Only a listed owner who is not an admin can unlock (`canUnlock`; others get 403 OWNER_ONLY), so everyone else gets a calm explanation, never the keypad.
       if (bucket.locked && !bucket.canUnlock) { showAdminLocked(); return; }
@@ -82,6 +84,8 @@ async function boot() {
     }
     app.setAttribute('aria-busy', 'false');
   } catch (error) {
+    if (adminLockedView || disposed) return;
+    if (error?.code === 'STAFF_NO_PHOTOS') return showAdminLocked(true);
     app.setAttribute('aria-busy', 'false'); app.innerHTML = `${brand(owner)}<div class="pb-state"><strong>This collection could not open</strong><p>${h(friendlyError(error))}</p><button id="reloadButton" type="button">Try again</button></div>`;
     $('#reloadButton').addEventListener('click', () => location.reload());
     // Paused-until-the-event (frozen) collections open by themselves once they resume: re-check every 30 s while visible.
@@ -106,7 +110,7 @@ function mountPrivacy() {
   if (!online || !bucket.canUnlock || !adapter.setLock || privacy) return;
   privacy = mountAlbumPrivacy({
     adapter, panelSlot: $('#privacySlot'), noticeSlot: $('#noticeSlot'), getBucket: () => bucket,
-    onLockChange: locked => { bucket = { ...bucket, locked }; }, onDone: text => message(text),
+    onLockChange: locked => { if (locked) lockEpoch++; bucket = { ...bucket, locked }; }, onDone: text => message(text),
   });
 }
 const PHOTO_CALLS = ['photosPage', 'allPhotos', 'thumbnail', 'image', 'delete', 'deleted', 'restoreDeleted'];
@@ -124,6 +128,7 @@ function guardLock(base) {
         return result;
       }
       catch (error) {
+        if (error?.code === 'STAFF_NO_PHOTOS') { showAdminLocked(true); throw error; }
         if (error?.code !== 'ALBUM_LOCKED' || error.stale) throw error;
         if (!bucket?.canUnlock) { showAdminLocked(); throw error; }
         hideGalleryForLock();
@@ -136,10 +141,17 @@ function guardLock(base) {
   return guarded;
 }
 let lockEpoch = 0, adminLockedView = false;
-function showAdminLocked() {
+function showAdminLocked(staffDenied = false) {
+  if (disposed) return;
+  photos = [];
+  tileObserver?.disconnect(); thumbQueue?.clear(); thumbnailTargets.clear();
   adminLockedView = true; lockEpoch += 1; revokeGallery(); viewerCache.clear(); adapter?.clearPhotoCache?.(); privacy?.destroy(); privacy = null;
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   app.setAttribute('aria-busy', 'false');
+  if (staffDenied) {
+    app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><p>${staffNotice}</p></div>`;
+    return;
+  }
   app.innerHTML = `${brand(true)}<div class="pb-state pb-admin-locked" id="adminLocked" role="status"><h1 dir="auto">${h(bucket.name)}</h1><strong lang="en">Locked by owner</strong><p lang="en">The owner of this album protects it with a private code. Only the owner can unlock it, so photos are not shown here. Ask the owner to open the album if you need access.</p><strong lang="ar" dir="rtl">الألبوم مقفل من قبل المالك</strong><p lang="ar" dir="rtl">يحمي مالك هذا الألبوم الصور برمز خاص. المالك وحده يستطيع فتحه، لذلك لا تظهر الصور هنا. اطلب من المالك فتح الألبوم إذا احتجت إلى الوصول.</p></div>`;
 }
 function hideGalleryForLock() {
@@ -158,12 +170,28 @@ function renderGuest() {
   ${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p><section id="queueSection" hidden aria-label="${online ? 'Upload progress' : 'Local demo processing'}"><div class="pb-section-head"><h2>Saving your moments</h2></div><p class="pb-subtle">${online ? 'Uploading' : 'Local demo processing'} · Keep this page open while saving.</p><div id="queueList" class="pb-queue"></div></section>
   <section aria-labelledby="galleryHeading"><div class="pb-section-head"><h2 id="galleryHeading">Your moments</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar">${sortControl()}</div><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div></section><footer class="pb-powered-by">Powered by <a href="https://events.qdsystems.ae">QDsystems</a></footer>${dialogs()}`;
 }
+function detailsForm() {
+  return `<details class="pb-panel pb-owner-details"><summary>Edit details</summary><form id="detailsForm"><label>Event title<input name="name" dir="auto" required maxlength="100" value="${h(bucket.name)}"></label><label>Date<input name="date" type="date" required value="${h(bucket.date)}"${bucket.canAdmin ? '' : ' readonly aria-describedby="dateLockNote"'}>${bucket.canAdmin ? '' : '<small id="dateLockNote" class="pb-subtle">Only a QD Events admin can change the date.</small>'}</label><label>Place<input name="location" dir="auto" required maxlength="160" value="${h(bucket.location)}"></label>${online && bucket.canAdmin ? `<label>Guest page &amp; card theme<select name="theme">${THEMES.map(([value, label]) => `<option value="${value}" ${value === themeOf(bucket) ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}${online && bucket.canAdmin ? `<label class="pb-switch"><input name="showUploaderNames" type="checkbox" ${bucket.showUploaderNames === true ? 'checked' : ''}> Show who uploaded each photo</label><label class="pb-switch"><input name="guestShowsDetails" type="checkbox" ${bucket.guestShowsDetails !== false ? 'checked' : ''}> Show the date and place on the guest page</label><label class="pb-switch"><input name="cardShowsDetails" type="checkbox" ${bucket.cardShowsDetails === true ? 'checked' : ''}> Show the date and place on the printed card</label>` : ''}<button type="submit" class="pb-primary">Save</button></form></details>`;
+}
+const staffNotice = 'QD staff cannot open customer photos. Only the album owner can see them.';
+const settingsOnly = () => owner && bucket?.canAdmin && bucket.demo !== true;
+function renderSettings() {
+  app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header>
+    <section class="pb-panel"><h2>Settings</h2><p>${staffNotice}</p>
+    <p id="staffCount"></p><p id="usageLine" class="pb-usage" role="status" hidden></p>
+    ${frozenNotice()}${notice()}<div class="pb-section-head">
+    <button type="button" id="pauseButton"></button><button type="button" id="freezeButton" class="pb-danger"></button></div>
+    <p id="message" class="pb-message" role="status"></p></section>${detailsForm()}`;
+  bindSettings();
+  syncDetails();
+  app.setAttribute('aria-busy', 'false');
+}
 function renderOwner() {
   app.innerHTML = `${brand(true)}<header class="pb-owner-heading"><div><h1 id="eventName" dir="auto" tabindex="-1">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div></div></header><div id="noticeSlot"></div>${frozenNotice()}${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p>
   <div class="pb-owner-layout"><section aria-labelledby="galleryHeading"><div class="pb-section-head pb-gallery-head"><h2 id="galleryHeading">The photo collection</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar"><button type="button" id="zipButton">Download all as ZIP</button><button type="button" id="pauseButton">${bucket.paused ? 'Resume uploads' : 'Pause uploads'}</button>${bucket.canFreeze ? `<button type="button" id="freezeButton" class="pb-danger">${bucket.frozen ? 'Resume everything' : 'Pause everything'}</button>` : ''}${sortControl()}</div><p id="usageLine" class="pb-usage" role="status" hidden></p><p id="zipStatus" class="pb-subtle" role="status"></p><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div>
   </section>
   <aside><section class="pb-panel pb-sharing" aria-labelledby="shareHeading"><h2 id="shareHeading">Invite their perspective</h2><div id="qrSlot" class="pb-qr-slot" role="status">Preparing QR code…</div><button type="button" id="copyLink">Copy guest link</button><a id="guestLink" class="pb-button" target="_blank" rel="noopener">Open guest page</a><button type="button" id="downloadQr">Download QR image</button><a class="pb-button" href="./photo-bucket-poster.html?bucket=${encodeURIComponent(bucket.id)}">Preview & print A5 card</a></section><div id="privacySlot"></div>
-  <details class="pb-panel pb-owner-details"><summary>Edit details</summary><form id="detailsForm"><label>Event title<input name="name" dir="auto" required maxlength="100" value="${h(bucket.name)}"></label><label>Date<input name="date" type="date" required value="${h(bucket.date)}"${bucket.canAdmin ? '' : ' readonly aria-describedby="dateLockNote"'}>${bucket.canAdmin ? '' : '<small id="dateLockNote" class="pb-subtle">Only a QD Events admin can change the date.</small>'}</label><label>Place<input name="location" dir="auto" required maxlength="160" value="${h(bucket.location)}"></label>${online && bucket.canAdmin ? `<label>Guest page &amp; card theme<select name="theme">${THEMES.map(([value, label]) => `<option value="${value}" ${value === themeOf(bucket) ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}${online && bucket.canAdmin ? `<label class="pb-switch"><input name="showUploaderNames" type="checkbox" ${bucket.showUploaderNames === true ? 'checked' : ''}> Show who uploaded each photo</label><label class="pb-switch"><input name="guestShowsDetails" type="checkbox" ${bucket.guestShowsDetails !== false ? 'checked' : ''}> Show the date and place on the guest page</label><label class="pb-switch"><input name="cardShowsDetails" type="checkbox" ${bucket.cardShowsDetails === true ? 'checked' : ''}> Show the date and place on the printed card</label>` : ''}<button type="submit" class="pb-primary">Save</button></form></details></aside></div>${dialogs()}`;
+  ${detailsForm()}</aside></div>${dialogs()}`;
 }
 const sortControl = () => '<label class="pb-sort">Sort photos<select id="sortSelect"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>';
 const photoSignature = list => JSON.stringify(list.map(photo => [photo.id, photo.revision, photo.name]));
@@ -172,12 +200,20 @@ const byTime = (a, b) => sortOrder === 'oldest' ? a.createdAt - b.createdAt : b.
 const timeLabel = ms => { try { return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(ms); } catch { return ''; } };
 // quiet = background refresh: no redraw when nothing changed, and no error banner if the network blips.
 // Host page only: pick up new guest uploads every 5 seconds while the tab is visible and nothing is open.
-// Every sixth tick (30 s) it also re-reads the bucket for the storage line, so a filling bucket is noticed in time.
+// Check lock and storage every 30 s even when a dialog is open.
 let refreshTicks = 0;
 function autoRefresh() {
-  if (disposed || lockPromise || adminLockedView || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return;
-  void refreshGallery(true);
-  if (++refreshTicks % 6 === 0) void adapter.get(bucket.id).then(current => { if (disposed) return; bucket = current; syncDetails(); }).catch(() => { /* next tick */ });
+  if (disposed || lockPromise || adminLockedView || document.visibilityState !== 'visible') return;
+  if (!document.querySelector('dialog[open]')) void refreshGallery(true);
+  if (++refreshTicks % 6 === 0) void adapter.get(bucket.id).then(applyMetadata).catch(() => { /* next tick */ });
+}
+function applyMetadata(current) {
+  if (disposed || adminLockedView) return;
+  if (owner && current.locked && !bucket.locked) lockEpoch++;
+  bucket = current;
+  if (settingsOnly()) return syncDetails();
+  if (owner && bucket.locked && !bucket.canUnlock) return showAdminLocked();
+  syncDetails();
 }
 // Storage used, for hosts. Online buckets only (the local demo has no limit). Warns from 90% full.
 const gbText = bytes => bytes >= 1e9 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
@@ -189,9 +225,9 @@ function paintUsage() {
   line.textContent = `Storage: ${gbText(bucket.usedBytes)} of ${bucket.limitGb ?? gbText(bucket.limitBytes)}${bucket.limitGb ? ' GB' : ''} used (${Math.min(100, Math.floor(ratio * 100))}%)` + (ratio >= 1 ? ' · The collection is full: new guest photos are refused. Contact QD Events to add space.' : ratio >= 0.9 ? ' · Almost full. Contact QD Events to add space before guests are turned away.' : '');
 }
 async function refreshGallery(quiet = false) {
-  if (disposed) return;
+  if (disposed || adminLockedView || settingsOnly()) return;
   if (owner && bucket.frozen) { $('#galleryState').hidden = false; $('#galleryState').textContent = 'Everything is paused. Resume everything to see the photos.'; $('#gallery').innerHTML = ''; return; }
-  if (lockPromise || adminLockedView) return;
+  if (lockPromise) return;
   if (refreshing) { pendingRefresh = true; return; } refreshing = true;
   try {
     let next;
@@ -199,7 +235,7 @@ async function refreshGallery(quiet = false) {
       // Online: one page of 100. A background refresh re-reads only that first page and keeps any pages the viewer loaded.
       const order = sortOrder;
       const page = await adapter.photosPage(bucket.id, undefined, order);
-      if (disposed || order !== sortOrder) return;
+      if (disposed || adminLockedView || order !== sortOrder) return;
       if (Number.isInteger(page.total)) totalPhotos = page.total;
       const ids = new Set(page.items.map(p => p.id));
       next = (extraPages ? [...photos.filter(p => !firstPageIds.has(p.id) && !ids.has(p.id)), ...page.items] : page.items).sort(byTime);
@@ -207,14 +243,18 @@ async function refreshGallery(quiet = false) {
       var signature = photoSignature(page.items) + `|${nextCursor || ''}`;
     } else {
       next = (await adapter.photos(bucket.id)).sort(byTime);
-      if (disposed) return;
+      if (disposed || adminLockedView) return;
       signature = photoSignature(next);
     }
     if (quiet && signature === gallerySignature) return;
     photos = next; gallerySignature = signature;
     drawGallery();
-  } catch (error) { if (!quiet) { if (!photos.length) $('#gallery').innerHTML = ''; $('#galleryState').hidden = false; $('#galleryState').textContent = friendlyError(error); } }
-  finally { refreshing = false; if (pendingRefresh) { pendingRefresh = false; void refreshGallery(); } }
+  } catch (error) {
+    if (adminLockedView || disposed || quiet) return;
+    const gallery = $('#gallery'), state = $('#galleryState');
+    if (gallery && !photos.length) gallery.innerHTML = '';
+    if (state) { state.hidden = false; state.textContent = friendlyError(error); }
+  } finally { refreshing = false; if (pendingRefresh) { pendingRefresh = false; void refreshGallery(); } }
 }
 // Thumbnails: placeholders first, then only photos within 600px of the viewport load, at most 4 at a time.
 // A tile that scrolls away before its turn is dropped from the queue and asked for again when it returns.
@@ -236,19 +276,20 @@ function watchThumbnails() {
     thumbQueue.request(key, photo, blob => {
       const target = thumbnailTargets.get(key);
       thumbnailTargets.delete(key);
-      if (!target?.isConnected) return;
+      if (disposed || adminLockedView || !target?.isConnected) return;
       target.src = thumb(blob);
       target.classList.remove('pb-thumb-pending', 'pb-thumb-failed');
     }, () => {
       const target = thumbnailTargets.get(key);
       thumbnailTargets.delete(key);
-      if (!target?.isConnected) return;
+      if (disposed || adminLockedView || !target?.isConnected) return;
       target.classList.add('pb-thumb-failed');
       target.alt = 'This photo preview could not load';
     });
   };
   if (typeof IntersectionObserver === 'undefined') { pending.forEach(request); return; }
   tileObserver = new IntersectionObserver(entries => {
+    if (disposed || adminLockedView) return;
     for (const entry of entries) {
       if (entry.isIntersecting) request(entry.target);
       else {
@@ -276,7 +317,7 @@ async function loadMorePhotos() {
   paintLoadMore();
   try {
     const page = await adapter.photosPage(bucket.id, cursor, order);
-    if (cursor !== nextCursor || order !== sortOrder) return;
+    if (disposed || adminLockedView || cursor !== nextCursor || order !== sortOrder) return;
     const known = new Set(photos.map(p => p.id));
     photos = [...photos, ...page.items.filter(p => !known.has(p.id))].sort(byTime);
     nextCursor = page.nextCursor;
@@ -285,10 +326,10 @@ async function loadMorePhotos() {
     drawGallery();
     message('More photos loaded.');
   } catch (error) {
-    message(friendlyError(error), true);
+    if (!disposed && !adminLockedView) message(friendlyError(error), true);
   } finally {
     loadingMore = false;
-    if (!disposed) paintLoadMore();
+    if (!disposed && !adminLockedView) paintLoadMore();
   }
 }
 // With names off, customers get no contributor ids and the server refuses the contributor filter (403 NAMES_HIDDEN), so it is never applied.
@@ -329,7 +370,7 @@ async function openViewer(photoId) {
   if (index < 0) return;
   const photo = list[index]; viewerId = photo.id;
   const blob = await viewerBlob(photo);
-  if (viewerId !== photo.id) return; // the viewer moved on while this photo was loading
+  if (adminLockedView || disposed || viewerId !== photo.id) return; // the viewer moved on while this photo was loading
   if (viewerUrl) URL.revokeObjectURL(viewerUrl); viewerUrl = URL.createObjectURL(blob);
   $('#viewerImage').src = viewerUrl;
   $('#viewerCaption').textContent = [photo.name || 'Anonymous guest', photo.source === 'fixture' ? 'Demo sample' : '', timeLabel(photo.createdAt), `${index + 1} of ${list.length}`].filter(Boolean).join(' · ');
@@ -370,17 +411,38 @@ function bindCommon() {
       $('#deleteError').textContent = ''; $('#confirmDelete').dataset.photo = photo.id; $('#confirmDelete').showModal();
     }
   }));
-  $('#viewer').addEventListener('close', () => { $('#viewerImage').removeAttribute('src'); if (viewerUrl) URL.revokeObjectURL(viewerUrl); viewerUrl = null; });
+  $('#viewer').addEventListener('close', () => {
+    if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+    viewerUrl = null;
+    if (adminLockedView || disposed) return;
+    $('#viewerImage')?.removeAttribute('src');
+  });
   const deleteDialog = $('#confirmDelete');
   const cancelDelete = deleteDialog.querySelector('[data-close]');
   deleteDialog.addEventListener('cancel', event => { if ($('#deleteConfirm').disabled) event.preventDefault(); });
   listen('#deleteConfirm', 'click', async () => {
     cancelDelete.disabled = true;
-    try { await adapter.delete(bucket.id, $('#confirmDelete').dataset.photo); $('#confirmDelete').close(); message(online ? 'Photo deleted.' : 'Photo deleted from this browser.'); await refreshGallery(); }
-    catch (error) { $('#deleteError').textContent = friendlyError(error); return false; } finally { cancelDelete.disabled = false; }
+    try {
+      await adapter.delete(bucket.id, deleteDialog.dataset.photo);
+      if (adminLockedView || disposed) return;
+      deleteDialog.close();
+      message(online ? 'Photo deleted.' : 'Photo deleted from this browser.');
+      await refreshGallery();
+    } catch (error) {
+      if (adminLockedView || disposed) return;
+      const target = $('#deleteError');
+      if (target) target.textContent = friendlyError(error);
+      return false;
+    } finally { cancelDelete.disabled = false; }
   });
   // Native <dialog> supplies modal focus containment, Escape and focus return.
-  window.addEventListener('focus', run(async () => { if (adminLockedView) return; bucket = owner ? await adapter.get(bucket.id) : { ...bucket, ...await adapter.status(bucket.id) }; syncDetails(); if (!owner) await afterStatus(); await refreshGallery(); }));
+  window.addEventListener('focus', run(async () => {
+    if (adminLockedView || disposed) return;
+    applyMetadata(owner ? await adapter.get(bucket.id) : { ...bucket, ...await adapter.status(bucket.id) });
+    if (adminLockedView || disposed) return;
+    if (!owner) await afterStatus();
+    await refreshGallery();
+  }));
   window.addEventListener('pagehide', event => {
     // A cached guest page still owns any selected files and in-flight uploads.
     if (!owner && event.persisted) return;
@@ -534,9 +596,11 @@ function renderJobs() {
   }).join('');
 }
 async function renderShare() {
+  if (disposed || adminLockedView || settingsOnly()) return;
+  const slot = $('#qrSlot'), button = $('#downloadQr');
   const url = guestUrl(bucket); $('#guestLink').href = url;
-  try { $('#qrSlot').replaceChildren(await qrCanvas(url)); $('#qrSlot').removeAttribute('role'); $('#downloadQr').disabled = false; }
-  catch (error) { $('#qrSlot').textContent = error.message; $('#downloadQr').disabled = true; }
+  try { slot.replaceChildren(await qrCanvas(url)); slot.removeAttribute('role'); button.disabled = false; }
+  catch (error) { slot.textContent = error.message; button.disabled = true; }
 }
 function bindSort() {
   if ($('#sortSelect')) $('#sortSelect').value = sortOrder;
@@ -550,7 +614,7 @@ function bindSort() {
     } else { photos = [...photos].sort(byTime); gallerySignature = photoSignature(photos); drawGallery(); }
   });
 }
-function bindOwner() {
+function bindSettings() {
   listen('#freezeButton', 'click', async () => {
     const pausing = !bucket.frozen;
     if (pausing && !await confirmAction({
@@ -559,33 +623,40 @@ function bindOwner() {
       confirmLabel: 'Pause everything',
       danger: true,
     })) return false;
-    bucket = await adapter.setFrozen(bucket.id, pausing); syncDetails();
+    applyMetadata(await adapter.setFrozen(bucket.id, pausing));
     message(pausing ? 'Everything is paused. Press Resume everything when you are ready.' : 'Everything is running again.');
-    if (!pausing) await refreshGallery();
+    if (!pausing && !settingsOnly() && !adminLockedView) await refreshGallery();
   });
-  listen('#pauseButton', 'click', async () => { bucket = await adapter.setPaused(bucket.id, !bucket.paused); syncDetails(); message(bucket.paused ? (online ? 'New uploads are paused.' : 'New local uploads are paused.') : (online ? 'New uploads can resume.' : 'New local uploads can resume.')); });
+  listen('#pauseButton', 'click', async () => { applyMetadata(await adapter.setPaused(bucket.id, !bucket.paused)); message(bucket.paused ? (online ? 'New uploads are paused.' : 'New local uploads are paused.') : (online ? 'New uploads can resume.' : 'New local uploads can resume.')); });
+  listen('#detailsForm', 'submit', async event => {
+    event.preventDefault(); const button = event.target.querySelector('button'); button.disabled = true;
+    try { applyMetadata(await adapter.update(bucket.id, { ...Object.fromEntries(new FormData(event.target)), ...(event.target.elements.showUploaderNames ? { showUploaderNames: event.target.elements.showUploaderNames.checked } : {}), ...(event.target.elements.cardShowsDetails ? { cardShowsDetails: event.target.elements.cardShowsDetails.checked } : {}), ...(event.target.elements.guestShowsDetails ? { guestShowsDetails: event.target.elements.guestShowsDetails.checked } : {}) })); if (!settingsOnly()) await renderShare(); message(online ? 'Event details saved.' : 'Event details saved on this device.'); }
+    finally { button.disabled = false; }
+  });
+}
+function bindOwner() {
+  bindSettings();
   listen('#copyLink', 'click', async () => {
     const url = guestUrl(bucket);
     if (!await copyWithFallback(url, { title: 'Copy guest link' })) return false;
     message(isLoopback(url) ? 'Local preview link copied. A hosted HTTPS page is needed for phone scanning.' : 'Guest link copied.');
   });
   listen('#downloadQr', 'click', async () => download(await canvasBlob($('#qrSlot canvas')), 'photo-bucket-qr.png'));
-  listen('#detailsForm', 'submit', async event => {
-    event.preventDefault(); const button = event.target.querySelector('button'); button.disabled = true;
-    try { bucket = await adapter.update(bucket.id, { ...Object.fromEntries(new FormData(event.target)), ...(event.target.elements.showUploaderNames ? { showUploaderNames: event.target.elements.showUploaderNames.checked } : {}), ...(event.target.elements.cardShowsDetails ? { cardShowsDetails: event.target.elements.cardShowsDetails.checked } : {}), ...(event.target.elements.guestShowsDetails ? { guestShowsDetails: event.target.elements.guestShowsDetails.checked } : {}) }); syncDetails(); await renderShare(); message(online ? 'Event details saved.' : 'Event details saved on this device.'); }
-    finally { button.disabled = false; }
-  });
   listen('#zipButton', 'click', async () => {
+    const epoch = lockEpoch;
+    const signal = { get aborted() { return disposed || epoch !== lockEpoch; } };
     const button = $('#zipButton'); button.disabled = true; const status = $('#zipStatus');
     try {
       // Online buckets page their gallery, so the ZIP reads the full list. Big buckets download in numbered parts.
       status.textContent = 'Preparing…';
       const list = adapter.allPhotos ? (await adapter.allPhotos(bucket.id, filterAllowed() ? filter : '')).sort(byTime) : visiblePhotos();
+      if (signal.aborted) return;
       const parts = splitZipParts(list);
       // Progress goes to its own line, so the part buttons below it stay in place while a part is prepared.
       const progressLine = () => status.querySelector('#zipProgress') || status;
       const run = async index => {
-        const blob = await makeZip(parts[index], p => adapter.image(bucket.id, p.id), (done, total) => { progressLine().textContent = `Preparing ${online ? '' : 'local '}ZIP${parts.length > 1 ? ` part ${index + 1} of ${parts.length}` : ''} · ${done} of ${total} photos`; });
+        const blob = await makeZip(parts[index], p => adapter.image(bucket.id, p.id), (done, total) => { progressLine().textContent = `Preparing ${online ? '' : 'local '}ZIP${parts.length > 1 ? ` part ${index + 1} of ${parts.length}` : ''} · ${done} of ${total} photos`; }, signal);
+        if (signal.aborted) throw new Error('ZIP creation cancelled.');
         download(blob, zipPartName(index, parts.length)); progressLine().textContent = parts.length > 1 ? `Part ${index + 1} of ${parts.length} is ready in your downloads.` : 'Your ZIP is ready in your downloads.';
       };
       if (parts.length <= 1) await run(0);
@@ -614,6 +685,7 @@ function bindOwner() {
 function syncDetails() {
   $('#eventName').textContent = bucket.name; $('#eventMeta').innerHTML = meta(); $('#pauseNotice').hidden = !bucket.paused;
   if (owner) { $('#pauseButton').textContent = bucket.paused ? 'Resume uploads' : 'Pause uploads'; paintUsage(); }
+  if ($('#staffCount')) $('#staffCount').textContent = `${bucket.photoCount} photos`;
   if (owner && $('#frozenNotice')) $('#frozenNotice').hidden = !bucket.frozen;
   if (owner && $('#freezeButton')) $('#freezeButton').textContent = bucket.frozen ? 'Resume everything' : 'Pause everything';
   privacy?.update();

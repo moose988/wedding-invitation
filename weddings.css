@@ -184,6 +184,10 @@
 .admin-warning { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #d9a441; border-radius: 12px; background: #fff1cf; color: #5c4210; }
 .admin-note { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .admin-meta { margin: 4px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.status-badge.status-badge--locked { color: #23475d; background: #e8f3fa; border-color: #abcddd; }
+.admin-badges .album-lock-note { flex-basis: 100%; }
+#deletedDialog button { min-height: 44px; min-width: 44px; white-space: normal; }
+#deletedDialog [hidden] { display: none; }
 .admin-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .admin-actions > * { text-decoration: none; text-align: center; }

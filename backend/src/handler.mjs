@@ -16,7 +16,7 @@ const deletedView = d => ({ deletedId: d.deletedId, photoId: d.id, name: d.name,
 // A backup finishing after the owner's delete then hides the original. Restore waits out that one function run (120 s).
 const LATE_BACKUP_MS = 130 * 1000;
 const validTheme = value => ["olive", "garden", "memories", "twilight", "gender_reveal", "baby_shower"].includes(value);
-const publicMeta = m => ({ theme: m.theme ?? "olive", cardShowsDetails: m.cardShowsDetails === true, guestShowsDetails: m.guestShowsDetails !== false, id: m.bucketId, name: m.name, date: m.date, location: m.location, showUploaderNames: namesShown(m), paused: Boolean(m.paused), demo: Boolean(m.demo), expiresAt: m.expiresAt ?? null, createdAt: m.createdAt, updatedAt: m.updatedAt });
+const publicMeta = m => ({ theme: m.theme ?? "olive", cardShowsDetails: m.cardShowsDetails === true, guestShowsDetails: m.guestShowsDetails !== false, id: m.bucketId, name: m.name, date: m.date, location: m.location, showUploaderNames: namesShown(m), paused: Boolean(m.paused), demo: m.demo === true, expiresAt: m.expiresAt ?? null, createdAt: m.createdAt, updatedAt: m.updatedAt });
 const PAUSED_MESSAGE = 'This photo collection is paused until the event. Please check back later.';
 const uploadId = value => { if (!/^[a-f0-9]{32}$/.test(value || '')) throw new HttpError(400, 'Invalid upload.', 'INVALID_UPLOAD'); return value; };
 const photoId = value => { if (!validId(value)) throw new HttpError(400, 'Invalid photo.', 'INVALID_PHOTO_ID'); return value; };
@@ -436,6 +436,11 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
 
   async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
+    // Staff can restore in bulk, but only sales demos allow individual photo access.
+    if (a.role === 'owner' && a.isAdmin && meta.demo !== true &&
+        (LOCKED_ROUTE.test(rest) || rest === '/uploads') && rest !== RESTORE_ALL) {
+      throw new HttpError(403, 'QD staff cannot open customer photos.', 'STAFF_NO_PHOTOS');
+    }
     if (a.role === 'owner' && meta.lock && LOCKED_ROUTE.test(rest) && rest !== RESTORE_ALL && !unlocked(a, meta, headers)) throw new HttpError(423, 'This album is locked. Enter the album code to continue.', 'ALBUM_LOCKED');
     if (method === 'POST' && (m = rest.match(/^\/lock\/(reset-request|reset-preview|reset)$/))) return reply(m[1] === 'reset-request' ? 202 : 200, await resetRoute(a, meta, m[1], body));
     if (method === 'POST' && rest === '/lock/notice/ack') {

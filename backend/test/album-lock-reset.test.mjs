@@ -340,14 +340,14 @@ test('owners changed between preview and reset: 409 OWNERS_CHANGED and the link 
   }
 });
 
-test('admins can never use a reset link: no preview, no reset, the link stays, and photos stay 423 for them', async () => {
+test('admins can never use a reset link: no preview, no reset, the link stays, and photos stay 403 for them', async () => {
   const h = resetHarness(), { id } = await lockedBucket(h, '2468', [CUSTOMER, 'other-uid', ADMIN]), token = await requested(h, id);
   const r = await h.call('POST', `/b/${id}/lock/reset`, { token: 'admin-token', body: { token, newCode: '1111', ownersVersion: h.meta(id).ownersRev ?? 0 } });
   assert.deepEqual([r.status, r.body.code], [403, 'OWNER_ONLY']);
   assert.ok(h.lock(id).reset.tokenHash, 'not used up');
-  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 423);
+  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 403);
   assert.equal((await confirm(h, id, token, '1111')).status, 200);
-  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 423);
+  assert.equal((await h.call('GET', `/b/${id}/photos`, { token: 'admin-token' })).status, 403);
 });
 
 test('reset needs a 4 digit code and an email on the caller, and refuses before using the link', async () => {

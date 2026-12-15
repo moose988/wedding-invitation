@@ -4,6 +4,7 @@
 // record and clears this bucket's wrong code counters. The owners then set a new code in the app, and that code goes to
 // the bucket's owners at that time (admins left out), so the owners list is rebuilt by that set.
 //
+//   npm run support-reset -- <bucketId>              dry run (defaults: eu-north-1, stage shared; see README)
 //   AWS_REGION=<region> AWS_PROFILE=<profile> node scripts/album-lock-support-reset.mjs <stage> <bucketId>            dry run
 //   AWS_REGION=<region> AWS_PROFILE=<profile> node scripts/album-lock-support-reset.mjs <stage> <bucketId> --confirm  apply
 //

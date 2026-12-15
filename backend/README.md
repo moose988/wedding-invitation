@@ -138,12 +138,27 @@ POST /b/<id>/lock/notice/ack      {at}                            -> 200 { reset
 
 ### Support reset (break glass)
 
-For an owner who cannot use the email link (address lost, setter gone). Needs AWS credentials that can write the table; there is no app route.
+For an owner who cannot use the email link (address lost, setter gone). There is no app route. Run it from Terminal on your Mac, which already has the AWS CLI login (`aws configure`, default profile, region eu-north-1). If `aws sts get-caller-identity` fails, sign in again first.
 
 1. Check who is asking, out of band, against the event's owner records.
-2. Dry run (default, changes nothing): `cd backend && AWS_REGION=<region> AWS_PROFILE=<profile> node scripts/album-lock-support-reset.mjs <stage> <bucketId>`. It prints the table, bucket, event name, owner count, when the code was set and the masked reset address, never the hash, a link or a full address.
-3. Apply: the same command with `--confirm`. In one transaction conditional on the version it read, it removes `lock`, sets `resetNotice { by: "support" }` and writes `LOCKAUDIT#<time>`; then it deletes this bucket's `LOCKTRY#*` and `LOCKCEILING`. If the code changed in between it changes nothing and exits 1: run the dry run again. If the code was removed but clearing the counters failed, it says so and exits 1; run the same command with `--confirm` again, which clears the counters even when there is no code.
-4. Tell the owner to set a new code in the app. That set takes the bucket's owners at that moment (admins left out), which is how the owners list is rebuilt.
+2. Find the bucket id: in the admin dashboard open the event's **Manage photos**. The id is the part after `?bucket=` in the address bar.
+3. Dry run (changes nothing):
+
+   ```bash
+   cd ~/Desktop/QD-event-system/backend && npm run support-reset -- <bucketId>
+   ```
+
+   It prints the table, bucket, event name, owner count, when the code was set and the masked reset address. Never a hash, a link or a full address. Check it is the right event.
+4. Apply, the same command with `--confirm`:
+
+   ```bash
+   cd ~/Desktop/QD-event-system/backend && npm run support-reset -- <bucketId> --confirm
+   ```
+
+   In one transaction conditional on the version it read, it removes `lock`, sets `resetNotice { by: "support" }` and writes `LOCKAUDIT#<time>`; then it deletes this bucket's `LOCKTRY#*` and `LOCKCEILING`. If the code changed in between it changes nothing and exits 1: run the dry run again. If it says the counters were not cleared, run the same `--confirm` command again.
+5. Tell the owner to set a new code in the app. That set takes the bucket's owners at that moment (admins left out), which is how the owners list is rebuilt.
+
+The npm script defaults to region `eu-north-1` and stage `shared` (table `pbs-shared`). Override with `AWS_REGION=... PBS_STAGE=... npm run support-reset -- <bucketId>`, and pick another AWS profile with `AWS_PROFILE=...`. If `node_modules` was last installed by `deploy.sh` (Linux build), run `npm ci` in `backend/` first.
 
 Exit codes: 0 done or nothing to do, 1 refused, 2 bad arguments.
 

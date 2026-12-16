@@ -47,7 +47,11 @@ Parameters:
   MailFrom:
     Type: String
     Default: 'QD Events <no-reply@qdsystems.ae>'
-    Description: From address of reset and alert mail. Must be on the verified domain identity below.
+    Description: From address of reset and alert mail. Its bare address must equal MailFromAddress and be on the verified domain below.
+  MailFromAddress:
+    Type: String
+    Default: no-reply@qdsystems.ae
+    AllowedPattern: '^[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$'
   MailDomain: { Type: String, Default: qdsystems.ae, Description: The verified SES domain identity the function may send from. }
   EnableFirestoreBackup:
     Type: String
@@ -319,7 +323,12 @@ Resources:
               Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['BUCKET#*'] } }
             # Reset and alert mail only: SES v2 SendEmail on the one domain identity, no configuration set is used. Harmless
             # while the feature is off. No ses:SendRawEmail, no other identity, no wildcard.
-            - { Effect: Allow, Action: [ses:SendEmail], Resource: !Sub 'arn:aws:ses:${SesRegion}:${AWS::AccountId}:identity/${MailDomain}' }
+            - Effect: Allow
+              Action: [ses:SendEmail]
+              Resource: !Sub 'arn:aws:ses:${SesRegion}:${AWS::AccountId}:identity/${MailDomain}'
+              Condition:
+                StringEquals:
+                  'ses:FromAddress': !Ref MailFromAddress
             # No version deletion here: delete markers only. Permanent guest deletes go through PhotoPurgeFunction below.
             - { Effect: Allow, Action: [s3:GetObject, s3:PutObject, s3:DeleteObject], Resource: !Sub 'arn:aws:s3:::pbs-${Stage}-${AWS::AccountId}-${AWS::Region}/*' }
             # ListBucket makes a missing key answer 404 rather than 403.

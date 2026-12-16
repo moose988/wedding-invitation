@@ -1549,3 +1549,10 @@ test('Firestore backup is opt-in, unscheduled and private', () => {
   assert.equal(alarm.Period, 86400);
   assert.equal(alarm.Threshold, 1);
 });
+
+test('SES restricts ses:SendEmail to the configured bare sender', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const template = await readFile(new URL('../template.yaml', import.meta.url), 'utf8');
+  assert.match(template, /MailFromAddress:\s+Type: String\s+Default: no-reply@qdsystems\.ae\s+AllowedPattern:/);
+  assert.match(template, /Action: \[ses:SendEmail\]\s+Resource: !Sub 'arn:aws:ses:\$\{SesRegion\}:\$\{AWS::AccountId\}:identity\/\$\{MailDomain\}'\s+Condition:\s+StringEquals:\s+'ses:FromAddress': !Ref MailFromAddress/);
+});

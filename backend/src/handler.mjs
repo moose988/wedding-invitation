@@ -62,10 +62,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     const uid = typeof who === 'string' ? who : who?.uid, email = typeof who?.email === 'string' && who.email ? who.email.toLowerCase() : null;
     if (!uid || typeof uid !== 'string') throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED');
     const listedAdmin = adminUids.includes(uid);
+    if (who.demoCleanup === true) {
+      if (!listedAdmin) throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED');
+      return { role: 'owner', uid, email, isAdmin: false, cleanup: true };
+    }
     const { sid, until } = who.session || {};
     const isAdmin = listedAdmin && typeof sid === 'string' && sid.length > 0 && Number.isInteger(until) && now() < until * 1000;
     if (listedAdmin && !isAdmin) {
-      if (who.demoCleanup === true) return { role: 'owner', uid, email, isAdmin: false, cleanup: true };
       throw new HttpError(401, 'Confirm the code from your email to continue.', 'TWO_STEP_REQUIRED');
     }
     return { role: 'owner', uid, email, isAdmin };

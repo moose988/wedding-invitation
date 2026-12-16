@@ -43,6 +43,17 @@ test('listed staff need a current session even on their own bucket', async () =>
   }
 });
 
+test('unlisted cleanup tokens cannot access owner routes even for their own bucket', async () => {
+  const h = setup({ uid: CUSTOMER, demoCleanup: true });
+  const { id } = check(await h.createBucket({ owners: [CUSTOMER] }), 201);
+  for (const path of ['/owner/list', '/b/' + id])
+    check(await h.call('GET', path, { token: 'cron' }), 401, 'UNAUTHENTICATED');
+});
+
+test('cleanup takes precedence over a live staff session', async () => {
+  check(await setup({ ...cleanup, session }).call('GET', '/admin/trash', { token: 'cron' }), 403, 'ADMIN_ONLY');
+});
+
 test('cleanup lists only ownership and expiry data and can delete demo buckets and event files', async () => {
   const h = setup(cleanup), token = 'cron';
   const { id } = check(await h.createBucket({ demo: true, gb: undefined }), 201);

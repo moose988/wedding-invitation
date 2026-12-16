@@ -132,14 +132,41 @@ async function ask(scope) {
   } finally { reader.close(); }
 }
 
-function checkEvent(snapshot) {
-  if (!snapshot.exists || snapshot.data().deleting === true) throw new Refusal('Target event missing or deleting.');
+function instant(value) {
+  if (typeof value?.seconds === 'number' && typeof value?.nanoseconds === 'number') return `${value.seconds}:${value.nanoseconds}`;
+  if (value instanceof Date) return `${Math.floor(value.getTime() / 1000)}:${(value.getTime() % 1000) * 1e6}`;
+  if (typeof value === 'string') {
+    const millis = Date.parse(value);
+    return Number.isFinite(millis) ? `${Math.floor(millis / 1000)}:${(millis % 1000) * 1e6}` : NaN;
+  }
+  return Number.isFinite(value) ? value : NaN;
+}
+
+function checkEvent(snapshot, source, allowMissing, warn) {
+  if (!snapshot.exists && allowMissing) return;
+  const target = snapshot.data();
+  if (!snapshot.exists || target.deleting === true) throw new Refusal('Target event missing or deleting.');
+  if (typeof source.ownerUserId !== 'string' || !source.ownerUserId.trim() || source.ownerUserId !== target.ownerUserId)
+    throw new Refusal('Event ownerUserId mismatch or missing.');
+  if (source.createdAt == null || target.createdAt == null) {
+    warn();
+  } else if (instant(source.createdAt) !== instant(target.createdAt)) {
+    throw new Refusal('Event createdAt mismatch.');
+  }
 }
 
 async function execute(db, options, records, log, confirm) {
   const { event, project, emulator, apply, overwrite } = options;
-  const guard = event && !emulator ? db.doc('weddings/' + event) : null;
-  if (guard) checkEvent(await guard.get());
+  const path = 'weddings/' + event;
+  const source = event && records.find(row => row.path === path)?.data;
+  if (event && !source) throw new Refusal('Missing event root in copy.');
+  const guard = event && db.doc(path);
+  let warned = false;
+  function warn() {
+    if (!warned) log('Warning: missing createdAt, comparing ownerUserId only.');
+    warned = true;
+  }
+  if (guard) checkEvent(await guard.get(), source, emulator, warn);
   const counts = new Map(), pending = [];
   for (let i = 0; i < records.length; i += LIMIT) {
     const chunk = records.slice(i, i + LIMIT);
@@ -162,7 +189,10 @@ async function execute(db, options, records, log, confirm) {
   for (let i = 0; i < pending.length; i += LIMIT) {
     const batch = pending.slice(i, i + LIMIT);
     await db.runTransaction(async tx => {
-      if (guard) checkEvent(await tx.get(guard));
+      if (guard) {
+        const creatingRoot = emulator && batch.some(row => row.ref.path === path && row.state === 'new');
+        checkEvent(await tx.get(guard), source, creatingRoot, warn);
+      }
       for (const { ref, data, state } of batch) {
         // create enforces nonexistence even if the target changed after preflight.
         if (state === 'new') tx.create(ref, data);

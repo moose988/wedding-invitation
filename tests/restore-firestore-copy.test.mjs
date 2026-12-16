@@ -12,10 +12,10 @@ const manifestKey = objectKey('runs', run);
 const event = ['--event', 'w'];
 const prod = ['--apply', '--project', 'live'];
 const record = (path, data = { name: 'PRIVATE' }) => ({ path, data });
-const root = record('weddings/w', { eventTitle: 'PRIVATE' });
+const root = record('weddings/w', { eventTitle: 'PRIVATE', ownerUserId: 'owner', createdAt: { $ts: 123 } });
 const clients = ['a','b','c'].map(id => record('clients/' + id));
 
-function fixture(rows = clients, extra = {}) {
+function fixture(rows = clients, extra = {}, eventRoot = root) {
   const files = new Map();
   const entries = [];
   function add(key, records) {
@@ -24,7 +24,7 @@ function fixture(rows = clients, extra = {}) {
     entries.push({ key, count, sha256 });
   }
   add(objectKey('business', { ...run, collection: 'clients' }), rows);
-  add(objectKey('events', { ...run, eventId: 'w' }), [root, record('weddings/w/guests/g', { fullName: 'PRIVATE' })]);
+  add(objectKey('events', { ...run, eventId: 'w' }), [...(eventRoot ? [eventRoot] : []), record('weddings/w/guests/g', { fullName: 'PRIVATE' })]);
   add(objectKey('events', { ...run, eventId: 'other' }), [record('weddings/other', {})]);
   for (const [collection, records] of Object.entries(extra)) {
     add(objectKey('business', { ...run, collection }), records);
@@ -132,15 +132,65 @@ test('production checks live event before and after confirmation', async () => {
   const apply = confirm => f.execute([...event, ...prod], { env: {}, confirm });
   for (const state of [null, { deleting: true }]) {
     if (state) f.docs.set(root.path, state);
-    await assert.rejects(apply(async () => 'w'), /missing|deleting/);
+    await assert.rejects(apply(async () => 'w'), { message: 'Target event missing or deleting.' });
   }
-  f.docs.set(root.path, {});
+  f.docs.set(root.path, { ownerUserId: 'owner' });
   await assert.rejects(apply(async () => 'business'), /confirmation/i);
-  await assert.rejects(apply(async () => { f.docs.delete(root.path); return 'w'; }), /missing/);
+  await assert.rejects(apply(async () => { f.docs.delete(root.path); return 'w'; }), { message: 'Target event missing or deleting.' });
   assert.equal(f.batches.length, 0);
-  f.docs.set(root.path, {});
+  f.docs.set(root.path, { ownerUserId: 'owner' });
   await apply(async () => 'w');
   assert.deepEqual(f.batches.flat().map(([path]) => path), ['weddings/w/guests/g']);
+});
+
+const matching = { ownerUserId: 'owner', createdAt: Timestamp.fromMillis(123) };
+
+test('event createdAt mismatch below one millisecond refuses', async () => {
+  const f = fixture();
+  f.docs.set(root.path, { ...matching, createdAt: new Timestamp(0, 123000001) });
+  await assert.rejects(f.execute([...event, ...prod], { env: {} }), { message: 'Event createdAt mismatch.' });
+  assert.equal(f.batches.length, 0);
+});
+
+for (const [change, reason] of [
+  [{ ownerUserId: 'other' }, /ownerUserId/],
+  [{ createdAt: Timestamp.fromMillis(124) }, /createdAt/],
+]) test('event identity mismatch refuses before confirmation or writes ' + reason, async () => {
+  const f = fixture();
+  f.docs.set(root.path, { ...matching, ...change });
+  await assert.rejects(f.execute([...event, ...prod], {
+    env: {}, confirm: async () => assert.fail('Unexpected confirmation'),
+  }), reason);
+  await assert.rejects(f.execute([...event, '--apply', '--overwrite']), reason);
+  assert.equal(f.batches.length, 0);
+});
+
+test('event restore accepts the same instant and warns only for missing dates', async () => {
+  for (const createdAt of [matching.createdAt, '1970-01-01T00:00:00.123Z', null]) {
+    const f = fixture();
+    f.docs.set(root.path, { ...matching, createdAt });
+    await f.execute([...event, ...prod], { env: {}, confirm: async () => 'w' });
+    assert.equal(f.logs.filter(line => /warning.*createdAt/i.test(line)).length, createdAt === null ? 1 : 0);
+    assert.ok(f.docs.has('weddings/w/guests/g'));
+  }
+});
+
+test('event copy must contain its root even in an empty emulator', async () => {
+  const f = fixture(clients, {}, null);
+  await assert.rejects(f.execute([...event, '--apply']), { message: 'Missing event root in copy.' });
+  assert.equal(f.batches.length, 0);
+});
+
+test('transaction refuses a replacement event after confirmation', async () => {
+  const f = fixture();
+  f.docs.set(root.path, matching);
+  await assert.rejects(f.execute([...event, ...prod], {
+    env: {}, confirm: async () => {
+      f.docs.set(root.path, { ...matching, createdAt: Timestamp.fromMillis(999) });
+      return 'w';
+    },
+  }), /createdAt/);
+  assert.equal(f.batches.length, 0);
 });
 
 test('dry run, production confirmation, create only and explicit overwrite', async () => {

@@ -67,7 +67,7 @@ async function securityStatus({ db, uid, auth }) {
   const data = record.data();
   return {
     hasEmergencyCode: hasEmergencyCode(data), locked: data?.locked === true,
-    alerts: events.map(({ id, type, at, uid }) => ({ id, type, at, email: emails.get(uid) || '' }))
+    alerts: events.map(({ id, type, at, uid }) => ({ id, type, at, uid, email: emails.get(uid) || '' }))
   };
 }
 

@@ -40,13 +40,40 @@
     <link rel="modulepreload" href="./admin-api.js" />
     <link rel="modulepreload" href="./photo-bucket/sizes.js" />
     <!-- modulepreload:end -->
+    <style>
+      .workspace-header, .workspace-header .workspace-account { flex-wrap:wrap; min-width:0 }
+      .workspace-header #userEmail { overflow-wrap:anywhere; min-width:0 }
+      #staffSecurity[hidden], #securityAlerts:empty { display:none }
+      #staffSecurity, #securityAlerts button, #securityDialog :is(button,input) {
+        box-sizing:border-box; min-height:44px; min-width:44px; max-width:100%; padding:10px 15px;
+        border:1px solid #dcd5ca; border-radius:12px; background:#fffdf9; color:#302b25;
+        font:600 14px/1.5 Manrope,sans-serif; cursor:pointer;
+      }
+      #securityAlerts > div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:14px;
+        background:#fff1ef; border:1px solid #dc9892; color:#94281f; border-radius:16px; margin-block:12px }
+      #securityAlerts strong { flex:1 1 240px; font-size:14px; overflow-wrap:anywhere }
+      #securityAlerts button { color:inherit; border-color:#dc9892 }
+      #securityDialog { box-sizing:border-box; width:min(400px, 92vw); max-height:90dvh; margin:auto;
+        border:0; border-radius:22px; background:#faf7f1; color:#302b25; padding:22px;
+        overflow-wrap:anywhere; font:14px/1.6 Manrope,sans-serif; text-align:start }
+      #securityDialog::backdrop { background:#231c1666 }
+      #securityDialog h2 { font:500 26px/44px Fraunces,serif; margin:0 }
+      #securityDialog button:first-child { float:inline-end }
+      #securityDialog label { display:block; margin-block:14px; font-weight:600 }
+      #securityDialog input { display:block; width:100%; margin-top:5px; cursor:text; font-size:16px; letter-spacing:.35em }
+      #securityDialog button:not(:first-child) { width:100%; color:white; background:#342e27 }
+      #securityDialog h3 { border-top:1px solid #dcd5ca; padding-top:16px; font-size:15px }
+      :is(#securityDialog,#securityAlerts) button:disabled { opacity:.6; cursor:wait }
+    </style>
   </head>
   <body class="weddings-body">
     <main class="weddings-shell" id="workspace" hidden>
       <header class="workspace-header">
         <a class="workspace-brand" href="./all-events.html" aria-label="QD Events, All Events">QD Events</a>
-        <div class="workspace-account"><span id="userEmail"></span><button class="text-button" id="signOutButton" type="button">Sign out</button></div>
+        <div class="workspace-account"><span id="userEmail"></span><button id="staffSecurity" type="button" hidden>Security</button><button class="text-button" id="signOutButton" type="button">Sign out</button></div>
       </header>
+      <div id="securityAlerts" role="alert"></div>
+      <dialog id="securityDialog" aria-labelledby="securityTitle"></dialog>
       <nav class="workspace-tabs" aria-label="Workspace" id="workspaceTabs"><a class="is-active" aria-current="page" href="./all-events.html" data-section="events">Events</a><a href="./all-events.html#buckets" data-section="buckets">Photo Buckets</a><a href="./all-events.html#demos" data-section="demos">Demos</a><a href="./all-events.html#templates" data-section="templates">Templates</a><a href="./clients.html" data-admin-only>Clients</a><a href="./partner-applications.html" data-admin-only>Partners</a><a href="./customers.html">Customers</a></nav>
       <section class="admin-panel" id="adminBuckets" aria-labelledby="adminBucketsTitle" hidden></section>
       <section class="admin-panel" id="adminDemos" aria-labelledby="adminDemosTitle" hidden></section>

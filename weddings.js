@@ -1,3 +1,4 @@
+import { mountSecurity } from "./staff-security.js?v=20261216-emergency-1";
 import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import { collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs, initFirebase, isFirebaseConfigured, limit, onAuthStateChanged, query, serverTimestamp, setDoc, signOut, startAfter, updateDoc, writeBatch } from "./firebase-config.js";
 import * as accountApi from "./firebase-config.js";
@@ -34,7 +35,8 @@ function init() {
   el.signOutButton.addEventListener("click", async () => {
     state.signingOut = true;
     state.workspaceRequest += 1;
-    state.unsubscribeAuth?.(); state.unsubscribeAccess?.();
+    state.unmountSecurity?.();
+  state.unsubscribeAuth?.(); state.unsubscribeAccess?.();
     clearTimeout(state.workspaceTimer);
     state.unmountAdminWorkspace?.();
     if (state.isAdmin) await endStaffSession(state.user);
@@ -76,6 +78,7 @@ function init() {
     if (state.signingOut) return;
     if (user && await gateNewPassword(user)) return;
     if (state.user?.uid !== user?.uid) {
+      state.unmountSecurity?.();
       state.unmountAdminWorkspace?.();
       state.unmountAdminWorkspace = null;
       state.weddings = [];
@@ -103,6 +106,10 @@ function init() {
       state.isAdmin = Boolean(record);
       state.roleResolved = true;
       if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, user, { record })) return;
+      if (state.isAdmin && document.getElementById("staffSecurity") && state.services.auth.currentUser === user) {
+        state.unmountSecurity?.();
+        state.unmountSecurity = mountSecurity(user);
+      }
       if (document.body.dataset.accountSurface === "customer") void loadCustomerBuckets(); else void renderLocalBuckets(user.uid, user);
       try { await redeemCustomerGrants(accountApi, state.services.db, user); }
       catch (error) { el.workspaceStatus.textContent = "Your account is signed in. Event linking needs a retry or administrator assistance."; }

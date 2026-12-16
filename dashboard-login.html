@@ -16,6 +16,11 @@
     />
     <link rel="stylesheet" href="./dashboard-login.css?v=20261216-staff-code-2" />
     <link rel="stylesheet" href="./skeleton.css?v=1" />
+    <style>
+      #staffCodePanel [hidden] { display:none!important }
+      #staffCodePanel :is(button,input) { min-height:44px; min-width:44px; max-width:100%; white-space:normal }
+      #staffCodePanel .planner-login__field { min-width:0 }
+    </style>
   </head>
   <body class="planner-login-page admin-login-page">
     <main class="planner-login">
@@ -157,7 +162,11 @@
                 <label class="planner-login__label" for="staffCode" data-i18n="staffLabel">Sign in code</label>
                 <input class="planner-login__input" id="staffCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" dir="ltr" aria-describedby="staffDescription staffStatus" />
               </div>
-              <button class="planner-login__link-button" type="button" id="staffBackupToggle" style="min-height:44px;max-width:100%;white-space:normal" data-i18n="staffBackupToggle">Use a backup code</button>
+              <div class="planner-login__field" hidden>
+                <label class="planner-login__label" for="staffRepeat">Enter the code again</label>
+                <input class="planner-login__input" id="staffRepeat" type="password" inputmode="numeric" autocomplete="off" maxlength="4" dir="ltr" aria-describedby="staffStatus" />
+              </div>
+              <button class="planner-login__link-button" type="button" id="staffBackupToggle" style="min-height:44px;max-width:100%;white-space:normal">Use an emergency code</button>
               <button class="planner-login__submit" type="button" id="staffConfirm">
                 <span data-i18n="staffConfirm">Confirm</span>
                 <span class="planner-login__submit-icon" aria-hidden="true">
@@ -263,7 +272,7 @@
     </main>
 
     <script type="module" src="./login-i18n.js?v=20261216-staff-code-2"></script>
-    <script type="module" src="./dashboard-login.js?v=20261216-staff-code-2"></script>
+    <script type="module" src="./dashboard-login.js?v=20261216-emergency-1"></script>
     <script type="module" src="./action-feedback.js"></script>
   </body>
 </html>

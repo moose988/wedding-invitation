@@ -168,3 +168,49 @@ for (const page of ['partner-applications', 'customers', 'clients', 'weddings', 
     assert.ok(/await endStaffSession\([^)]+\);\s*await (?:api\.)?signOut\(state\.services\.auth\)/.test(source));
   });
 }
+
+test('emergency codes preserve zeroes and require four matching digits', async () => {
+  const { digits, matchingCode, nextStep } = await import('../staff-security.js');
+  assert.equal(digits('٠۱ 2٣'), '0123');
+  assert.equal(matchingCode('0123', '0123'), true);
+  for (const value of ['123', '12345', 'abcd', '']) assert.equal(matchingCode(value, value), false);
+  assert.equal(matchingCode('0123', '0124'), false);
+  for (const backup of [true, false]) assert.equal(nextStep(false, backup), 'set');
+  assert.equal(nextStep(true, true), 'choice');
+  assert.equal(nextStep(true, false), 'done');
+  assert.equal(nextStep(undefined, true), 'retry');
+});
+
+test('emergency alerts mask addresses and target the affected account', async () => {
+  const { alertText, alertActions, securityCopy } = await import('../staff-security.js');
+  const event = { id: 'event', uid: 'other', email: 'anna@example.org', at: 1700000000000, type: 'emergency-locked' };
+  assert.deepEqual(alertActions(event), [{ action: 'ack-alert', id: 'event' }, { action: 'unlock-emergency', uid: 'other' }]);
+  assert.match(alertText(event, 'en'), /a\*\*\*@example.org.*3 wrong emergency codes, code locked at .+2023/);
+  event.type = 'emergency-used';
+  assert.equal(alertActions(event).length, 1);
+  assert.match(alertText(event, 'en'), /emergency code used at/);
+  assert.match(alertText(event, 'ar'), /الطوارئ/);
+  for (const key of 'security set change keep help repeat save mismatch locked missing wrong used lockEvent ack unlock recent none close saved unlocked retry label title toggle'.split(' ')) {
+    for (const lang of ['en', 'ar']) {
+      const value = securityCopy[lang][key];
+      assert.match(value, lang === 'ar' ? /[ء-ي]/ : /[a-z]/);
+      assert.doesNotMatch(value, /[-–—]/);
+    }
+  }
+});
+
+test('staff login and workspace wire emergency states without browser prompts', async () => {
+  const source = name => readFile(new URL('../' + name, import.meta.url), 'utf8');
+  const login = await source('dashboard-login.js');
+  const security = await source('staff-security.js');
+  assert.match(login, /backup \? 4 : 6/);
+  assert.match(login, /backup \? "off" : "one-time-code"/);
+  assert.match(login, /MAIL_FAILED.*staff.toggle.focus/);
+  for (const code of ['EMERGENCY_WRONG', 'EMERGENCY_LOCKED', 'EMERGENCY_NOT_SET', 'triesLeft', 'hasEmergencyCode', 'set-emergency', 'matchingCode', 'nextStep']) assert.ok(login.includes(code), code);
+  assert.match(await source('dashboard-login.html'), /id="staffRepeat".*inputmode="numeric".*autocomplete="off"/);
+  const init = (await source('weddings.js')).split('!await ensureStaffSession')[1].slice(0, 500);
+  assert.match(init, /if \(state.isAdmin[\s\S]*mountSecurity/);
+  assert.match(await source('api/admin-2fa.js'), /\{ id, type, at, uid, email:/);
+  for (const part of ['showModal()', 'set-emergency', 'matchingCode', 'action: "status"', 'rtl']) assert.ok(security.includes(part), part);
+  assert.doesNotMatch(login + security, /\b(?:alert|prompt|confirm)\s*\(/);
+});

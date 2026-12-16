@@ -31,7 +31,10 @@ async function start(dir, admins, hooks = {}) {
   const server = createServer((req, res) => backend.handle(req, res, new URL(req.url, origin)));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   origin = `http://127.0.0.1:${server.address().port}`;
-  const tokens = { 'admin-token': 'admin-uid', 'customer-token': 'customer-uid' };
+  const tokens = {
+    'admin-token': { uid: 'admin-uid', session: { sid: 'test-sid', until: Math.floor(Date.now() / 1000) + 3600 } },
+    'customer-token': 'customer-uid',
+  };
   const backend = await createLocalBucketBackend({ dir, origin, sweepEveryMs: 0, verifyOwner: async t => { if (!tokens[t]) throw new Error('bad'); await hooks.verify?.(); return tokens[t]; }, listAdminUids: async () => { await hooks.list?.(); return [...admins]; } });
   const api = async (method, p, { token, body } = {}) => {
     const r = await fetch(`${origin}${API_PREFIX}${p}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
@@ -163,8 +166,10 @@ test('simultaneous local uploads persist without racing on the object index', as
 test('local trash hides guest mint, permits undo and purges only unshared blobs after 72 hours without a listener', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'pb-retention-')), origin = 'http://localhost';
   const backend = await createLocalBucketBackend({ dir, origin, sweepEveryMs: 0,
-    verifyOwner: async token => token, listAdminUids: async () => ['admin-uid'] });
-  async function request(method, route, body, token = 'admin-uid') {
+    verifyOwner: async token => token === 'admin-token'
+      ? { uid: 'admin-uid', session: { sid: 'test-sid', until: Math.floor(Date.now() / 1000) + 3600 } }
+      : token, listAdminUids: async () => ['admin-uid'] });
+  async function request(method, route, body, token = 'admin-token') {
     const binary = Buffer.isBuffer(body), bytes = binary ? body : Buffer.from(JSON.stringify(body || {}));
     const req = Object.assign([bytes], { method, socket: {}, headers: { 'content-length': bytes.length, authorization: 'Bearer ' + token } });
     const res = { writeHead(status) { this.status = status; }, end(data) { this.body = data && JSON.parse(data); } };
@@ -173,6 +178,8 @@ test('local trash hides guest mint, permits undo and purges only unshared blobs 
     return res;
   }
   try {
+    const denied = await request('GET', '/admin/trash', {}, 'admin-uid');
+    assert.deepEqual([denied.status, denied.body.code], [401, 'TWO_STEP_REQUIRED']);
     const image = await jpeg(800, 600), thumb = await jpeg(120, 90);
     async function upload() {
       const made = await request('POST', '/owner/create', { name: 'Local', date: '2026-12-01', location: 'Here', gb: 15, owners: ['customer-uid'] });

@@ -220,7 +220,10 @@ test('local dev backend: emails are written to a local outbox (never sent), owne
   const dir = await mkdtemp(path.join(tmpdir(), 'pb-local-mail-'));
   let origin, backend; const server = createServer((req, res) => backend.handle(req, res, new URL(req.url, origin)));
   await new Promise(r => server.listen(0, '127.0.0.1', r)); origin = `http://127.0.0.1:${server.address().port}`;
-  const tokens = { 'admin-token': { uid: 'admin-uid', email: 'admin@example.test' }, 'owner-token': { uid: 'owner-uid', email: 'Carol@Example.test' } };
+  const tokens = {
+    'admin-token': { uid: 'admin-uid', email: 'admin@example.test', session: { sid: 'test-sid', until: Math.floor(Date.now() / 1000) + 3600 } },
+    'owner-token': { uid: 'owner-uid', email: 'Carol@Example.test' },
+  };
   try {
     const mail = localOutboxMailer({ dir, origin });
     backend = await createLocalBucketBackend({ dir, origin, sweepEveryMs: 0, verifyOwner: async t => tokens[t], listAdminUids: async () => ['admin-uid'], mail });

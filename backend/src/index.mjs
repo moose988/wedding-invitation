@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { sessionFromPayload } from './session-claims.mjs';
 import { createClients } from './clients.mjs';
 import { createFiles } from './files.mjs';
 import { createHandler } from './handler.mjs';
@@ -15,7 +16,7 @@ export const handler = createHandler({
   // The email claim is what an album code's reset link is sent to. Lowercased; null when the account has none.
   verifyOwner: async token => {
     const { payload } = await jwtVerify(token, jwks, { issuer: `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`, audience: env.FIREBASE_PROJECT_ID });
-    return { uid: payload.sub, email: typeof payload.email === 'string' && payload.email ? payload.email.toLowerCase() : null };
+    return { uid: payload.sub, ...sessionFromPayload(payload), email: typeof payload.email === 'string' && payload.email ? payload.email.toLowerCase() : null };
   },
   secret: env.GUEST_TOKEN_SECRET,
   adminUids: (env.ADMIN_UIDS || '').split(',').map(s => s.trim()).filter(Boolean),

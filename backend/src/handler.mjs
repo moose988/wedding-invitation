@@ -61,10 +61,18 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     // { uid, email } from the verified ID token. A plain uid is still accepted, with no email.
     const uid = typeof who === 'string' ? who : who?.uid, email = typeof who?.email === 'string' && who.email ? who.email.toLowerCase() : null;
     if (!uid || typeof uid !== 'string') throw new HttpError(401, 'Sign in again.', 'UNAUTHENTICATED');
-    return { role: 'owner', uid, email, isAdmin: adminUids.includes(uid) };
+    const listedAdmin = adminUids.includes(uid);
+    const { sid, until } = who.session || {};
+    const isAdmin = listedAdmin && typeof sid === 'string' && sid.length > 0 && Number.isInteger(until) && now() < until * 1000;
+    if (listedAdmin && !isAdmin) {
+      if (who.demoCleanup === true) return { role: 'owner', uid, email, isAdmin: false, cleanup: true };
+      throw new HttpError(401, 'Confirm the code from your email to continue.', 'TWO_STEP_REQUIRED');
+    }
+    return { role: 'owner', uid, email, isAdmin };
   }
   const expired = m => Boolean(m.demo) && m.expiresAt <= now();
-  const needAdmin = a => { if (a.role !== 'owner' || !a.isAdmin) throw new HttpError(403, 'Only the main admin can do this.', 'ADMIN_ONLY'); };
+  const adminOnly = () => new HttpError(403, 'Only the main admin can do this.', 'ADMIN_ONLY');
+  const needAdmin = a => { if (a.role !== 'owner' || !a.isAdmin) throw adminOnly(); };
   const needHost = a => { if (a.role !== 'owner') throw new HttpError(403, 'Only the host can do this.', 'HOST_ONLY'); };
   const guestOnly = a => { if (a.role !== 'guest') throw new HttpError(403, 'Open the guest link on a guest device to upload.', 'GUEST_ONLY'); };
   const mayTouch = (a, photo) => { if (a.role === 'guest' && photo.contributorId !== a.contributorId) throw new HttpError(404, 'This photo is not available to you.', 'PHOTO_NOT_FOUND'); };
@@ -241,10 +249,17 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   }
 
   async function listBuckets(a, query) {
-    if (query.uid !== undefined && (!a.isAdmin || !validUid(query.uid))) throw new HttpError(a.isAdmin ? 400 : 403, 'Only the main admin can list another account.', a.isAdmin ? 'INVALID_OWNER' : 'ADMIN_ONLY');
+    if (a.cleanup && !validUid(query.uid)) throw adminOnly();
+    if (!a.cleanup && query.uid !== undefined && (!a.isAdmin || !validUid(query.uid))) throw new HttpError(a.isAdmin ? 400 : 403, 'Only the main admin can list another account.', a.isAdmin ? 'INVALID_OWNER' : 'ADMIN_ONLY');
     const page = pageArgs(query);
     const { ids, nextCursor } = await store.listBuckets({ uid: query.uid ?? (a.isAdmin ? null : a.uid), limit: Math.min(page.limit, 50), cursor: page.cursor });
-    const metas = (await store.getMetas(ids)).filter(m => m.status !== 'deleting' && (a.isAdmin || (!expired(m) && (m.owners || []).includes(a.uid))));
+    const rows = await store.getMetas(ids);
+    if (a.cleanup) {
+      const items = rows.filter(m => m.status !== 'deleting' && m.owners?.includes(query.uid))
+        .map(m => ({ id: m.bucketId, demo: m.demo === true, expiresAt: m.expiresAt }));
+      return reply(200, { items, nextCursor });
+    }
+    const metas = rows.filter(m => m.status !== 'deleting' && (a.isAdmin || (!expired(m) && (m.owners || []).includes(a.uid))));
     return reply(200, { items: await Promise.all(metas.map(m => view(a, m))), nextCursor });
   }
 
@@ -445,6 +460,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     return { expiresAt: meta.lock.reset.expiresAt, ownersVersion: meta.ownersRev ?? 0, owners: ownersPreview(a, meta) };
   }
 
+  async function deleteBucket(a, meta, query) {
+    const bid = meta.bucketId;
+    if (query.confirm !== bid) throw new HttpError(400, 'Confirm by passing the bucket id as confirm.', 'CONFIRM_REQUIRED');
+    await store.markDeleting(bid, meta, { stamp: now(), by: a.uid, queue: true });
+    return reply(202, { id: bid, status: 'deleting' });
+  }
+
   async function route(method, rest, query, body, a, meta, headers = {}) {
     const bid = meta.bucketId; let m;
     if (method === 'POST' && rest === '/undo-delete') {
@@ -531,9 +553,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
     }
     if (method === 'DELETE' && rest === '') {
       needAdmin(a);
-      if (query.confirm !== bid) throw new HttpError(400, 'Confirm by passing the bucket id as confirm.', 'CONFIRM_REQUIRED');
-      await store.markDeleting(bid, meta, { stamp: now(), by: a.uid, queue: true });
-      return reply(202, { id: bid, status: 'deleting' });
+      return deleteBucket(a, meta, query);
     }
     if (method === 'PUT' && rest === '/size') {
       needAdmin(a);
@@ -667,7 +687,7 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
   }
 
   // Event songs for invitations. Admins upload; anyone with the event id can play the current song.
-  async function songRoute(event, method, [, rawId, sub = ''], body) {
+  async function songRoute(auth, method, [, rawId, sub = ''], body) {
     let eventId;
     try { eventId = decodeURIComponent(rawId); } catch { eventId = null; }
     if (!validEventId(eventId)) throw new HttpError(400, 'Invalid event.', 'INVALID_EVENT');
@@ -678,8 +698,12 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       // Cacheable for well under the URL's life, so a cached answer still plays.
       return reply(200, { url, expiresAt: now() + expiresIn * 1000, updatedAt: song.updatedAt, size: song.size }, { 'cache-control': 'public, max-age=300' });
     }
-    const a = await authenticate(event.headers || {});
-    needAdmin(a);
+    const a = await auth(method === 'DELETE' && sub === '');
+    if (a.cleanup) {
+      // Event demo status lives in Firestore. Protect any same-ID non-demo bucket.
+      const bucket = await store.getMeta(eventId, { consistent: true });
+      if (bucket && bucket.demo !== true) throw adminOnly();
+    } else needAdmin(a);
     const current = await store.getSong(eventId);
     const baseRevision = songRevision(current);
     if (method === 'POST' && sub === '/song/uploads') {
@@ -766,10 +790,16 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
         try { body = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString() : event.body); } catch { throw new HttpError(400, 'Invalid request.', 'INVALID_REQUEST'); }
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Invalid request.', 'INVALID_REQUEST');
       }
+      const headers = event.headers || {};
+      const auth = async (allowCleanup = false) => {
+        const caller = await authenticate(headers);
+        if (caller.cleanup && !allowCleanup) throw adminOnly();
+        return caller;
+      };
       const songPath = path.match(/^\/events\/([^/]+)(\/song(?:\/uploads|\/commit)?)?$/);
-      if (songPath) return await songRoute(event, method, songPath, body);
+      if (songPath) return await songRoute(auth, method, songPath, body);
       if (method === 'GET' && path === '/admin/trash') {
-        needAdmin(await authenticate(event.headers || {}));
+        needAdmin(await auth());
         const { limit, cursor } = pageArgs(query);
         const page = await store.listPurgeQueue({ limit: Math.min(limit, 50), cursor });
         const metas = (await store.getMetas(page.ids)).filter(m => undoable(m, now()));
@@ -781,13 +811,13 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
       }
       if (path === '/admin/backups') {
         if (method !== 'GET') throw new HttpError(404, 'Not found.', 'NOT_FOUND');
-        const a = await authenticate(event.headers || {});
+        const a = await auth();
         needAdmin(a);
         return reply(200, await store.failedBackupCounts());
       }
       if (path === '/owner/create' || path === '/owner/list') {
         if (!(method === 'POST' && path === '/owner/create') && !(method === 'GET' && path === '/owner/list')) throw new HttpError(404, 'Not found.', 'NOT_FOUND');
-        const a = await authenticate(event.headers || {});
+        const a = await auth(path === '/owner/list');
         needHost(a);
         return await (path === '/owner/create' ? createBucket(a, body) : listBuckets(a, query));
       }
@@ -800,7 +830,12 @@ export function createHandler({ store, files, purgePhotoFiles, verifyOwner, secr
         assertUsable(meta, null, method, rest);
         return rest === '/public' ? reply(200, publicMeta(meta)) : await mint(event, id, body);
       }
-      const a = await authenticate(event.headers || {});
+      const a = await auth(method === 'DELETE' && rest === '' && query.confirm === id);
+      if (a.cleanup) {
+        const meta = await store.getMeta(id, { consistent: true });
+        if (meta?.demo !== true || meta.status === 'deleting') throw adminOnly();
+        return await deleteBucket(a, meta, query);
+      }
       return await route(method, rest, query, body, a, await loadFor(a, id, method, rest), event.headers || {});
     } catch (error) {
       if (error instanceof HttpError) return reply(error.status, { error: error.message, code: error.code, ...error.extra }, error.retryAfter ? { 'retry-after': error.retryAfter } : {});

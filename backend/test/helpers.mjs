@@ -215,7 +215,14 @@ export function harness({ dynamo = new FakeDynamo(), clock, mintPerBucket, mintP
   const now = clock || Date.now;
   const store = createStore({ client: dynamo, table: 'test' });
   const tokens = { 'admin-token': ADMIN, 'customer-token': CUSTOMER, 'other-token': 'other-uid', 'stranger-token': 'stranger' };
-  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: verifyOwner || (async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; }), ...handlerOptions });
+  const verify = verifyOwner || (async t => { if (!tokens[t]) throw new Error('bad'); return tokens[t]; });
+  // The standard test admin signs in on each request, even when a test advances the clock.
+  async function verifyTestOwner(token) {
+    const who = await verify(token);
+    if (token !== 'admin-token' || (who?.uid ?? who) !== ADMIN || who.session !== undefined || who.demoCleanup) return who;
+    return { ...(typeof who === 'string' ? { uid: who } : who), session: { sid: 'test', until: Math.floor(now() / 1000) + 3600 } };
+  }
+  const handler = createHandler({ store, files, purgePhotoFiles: tombstoneId => purgeTombstone({ store, files, tombstoneId }), secret: SECRET, adminUids: [ADMIN], now, mintPerBucket, mintPerIp, verifyOwner: verifyTestOwner, ...handlerOptions });
   const call = async (method, path, { token, body, query, ip, headers } = {}) => {
     const r = await handler({ requestContext: { http: { method, sourceIp: ip } }, rawPath: path, queryStringParameters: query, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: body && JSON.stringify(body) });
     return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null, headers: r.headers };

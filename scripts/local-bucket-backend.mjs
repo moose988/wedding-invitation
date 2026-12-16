@@ -199,6 +199,8 @@ export async function createLocalBucketBackend({ dir, origin, verifyOwner, listA
   };
 }
 
+import { sessionFromPayload } from '../backend/src/session-claims.mjs';
+
 // Firebase emulator wiring for the dev server. Requires the emulator env vars to be set already.
 export async function createEmulatorBucketBackend({ root, origin, projectId = 'demo-wedding-security' }) {
   if (!process.env.FIREBASE_AUTH_EMULATOR_HOST || !process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Local buckets need the Firebase emulators.');
@@ -209,7 +211,7 @@ export async function createEmulatorBucketBackend({ root, origin, projectId = 'd
   return createLocalBucketBackend({
     dir, origin,
     // The email claim is needed to set an album code (400 NO_EMAIL otherwise), as with the live API.
-    verifyOwner: async token => { const claims = await auth.verifyIdToken(token, true); return { uid: claims.uid, email: claims.email || null }; },
+    verifyOwner: async token => { const claims = await auth.verifyIdToken(token, true); return { uid: claims.uid, email: claims.email || null, ...sessionFromPayload(claims) }; },
     // Forgotten code by email works locally against the outbox file. LOCAL_FORGOT_CODE=off shows the switched off state.
     mail: process.env.LOCAL_FORGOT_CODE === 'off' ? null : localOutboxMailer({ dir, origin }),
     listAdminUids: async () => (await db.collection('platformAdmins').where('enabled', '==', true).get()).docs.map(d => d.id),

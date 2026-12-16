@@ -79,7 +79,7 @@ export function serviceTokenProvider({ auth, uid, apiKey, fetchImpl = fetch }) {
   let pending;
   return () => {
     pending ||= (async () => {
-      const customToken = await auth.createCustomToken(uid);
+      const customToken = await auth.createCustomToken(uid, { demoCleanup: true });
       const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
       const origin = emulator ? `http://${emulator}/identitytoolkit.googleapis.com` : 'https://identitytoolkit.googleapis.com';
       const response = await fetchImpl(`${origin}/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(apiKey)}`, {

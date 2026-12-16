@@ -15,6 +15,14 @@ test('staff sessions need a nonempty sid and integer expiry strictly in the futu
   assert.equal(valid(claims, 10001), false);
 });
 
+test('dev server defaults staff email codes off only in emulator mode', async () => {
+  const source = await readFile(new URL('../scripts/dev-server.mjs', import.meta.url), 'utf8');
+  assert.match('/api/admin-2fa', /^\/api\/([a-z][a-z0-9-]*)$/);
+  assert.match(source, /if \(emulatorMode\) \{[\s\S]*?if \(defaultedAdmin2faMode\) process\.env\.ADMIN_2FA_MODE = 'off';[\s\S]*?\n\}/);
+  assert.match(source, /let defaultedAdmin2faMode = false;\s*\nif \(emulatorMode\) \{\s*\n\s*defaultedAdmin2faMode = process\.env\.ADMIN_2FA_MODE === undefined;/);
+  assert.match(source, /if \(defaultedAdmin2faMode\) console\.log\('Staff email code:           off locally \(set ADMIN_2FA_MODE=required to test it\)'\);/);
+});
+
 const user = { getIdToken: async () => 'idToken' };
 
 test('staff requests post JSON with the Firebase bearer and preserve HTTP errors', async () => {

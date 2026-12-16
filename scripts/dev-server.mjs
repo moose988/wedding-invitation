@@ -114,7 +114,7 @@ async function localApi(req, res, name) {
 
 const server = createServer(async (req, res) => {
   const requestUrl = new URL(req.url, `http://${host}:${port}`);
-  const apiMatch = emulatorMode && requestUrl.pathname.match(/^\/api\/([a-z][a-z-]*)$/);
+  const apiMatch = emulatorMode && requestUrl.pathname.match(/^\/api\/([a-z][a-z0-9-]*)$/);
   if (apiMatch) return localApi(req, res, apiMatch[1]);
   if (requestUrl.pathname.startsWith("/__photo_bucket_api/") || requestUrl.pathname === "/__photo_bucket_storage" || requestUrl.pathname === OBJECT_ROUTE) {
     if (bucketApiTarget({ emulatorMode, liveApiUrl: photoBucketApiUrl }).kind === "live") return requestUrl.pathname === OBJECT_ROUTE ? send(res, 404, "Not Found") : proxyPhotoBucket(req, res, requestUrl);
@@ -154,7 +154,10 @@ const server = createServer(async (req, res) => {
 let emulator, localBucketBackend;
 // Created on first use, after the emulator env vars below are set.
 const localBuckets = () => (localBucketBackend ||= createEmulatorBucketBackend({ root, origin: `http://${host}:${port}` }).catch((error) => { localBucketBackend = null; throw error; }));
+let defaultedAdmin2faMode = false;
 if (emulatorMode) {
+  defaultedAdmin2faMode = process.env.ADMIN_2FA_MODE === undefined;
+  if (defaultedAdmin2faMode) process.env.ADMIN_2FA_MODE = 'off';
   // api/ admin functions call buckets here too: the local backend, never a real stack, whatever the shell had set.
   process.env.PHOTO_BUCKET_API_URL = `http://${host}:${port}/__photo_bucket_api`;
   process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
@@ -175,7 +178,10 @@ if (emulatorMode) {
 server.listen(port, host, () => {
   console.log(`Wedding invitation preview: http://${host}:${port}/`);
   console.log(`Live Firebase routes:       http://${host}:${port}/customer-login.html`);
-  if (emulatorMode) console.log(`Safe emulator routes:       http://${host}:${port}/customer-login.html?emulator=1\nPhoto buckets:              local backend, data in .local-buckets/ (never the live API)`);
+  if (emulatorMode) {
+    console.log(`Safe emulator routes:       http://${host}:${port}/customer-login.html?emulator=1\nPhoto buckets:              local backend, data in .local-buckets/ (never the live API)`);
+    if (defaultedAdmin2faMode) console.log('Staff email code:           off locally (set ADMIN_2FA_MODE=required to test it)');
+  }
   else console.log(`Safe emulator mode:         npm run dev:emulator`);
 });
 

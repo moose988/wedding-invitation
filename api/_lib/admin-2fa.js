@@ -142,48 +142,62 @@ export async function verifyCode({ db, uid, ipHash, code, secret, now = Date.now
   return { ok: true };
 }
 
-const BACKUP_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const scrypt = promisify(crypto.scrypt);
+const fourDigits = code => typeof code === 'string' && /^\d{4}$/.test(code);
 
-export function makeBackupCode({ random = crypto.randomInt } = {}) {
-  const code = Array.from({ length: 10 }, () => BACKUP_ALPHABET[random(0, BACKUP_ALPHABET.length)]).join('');
-  return { code, display: code.slice(0, 5) + ' ' + code.slice(5) };
-}
-
-export function normalizeBackupCode(input) {
-  if (typeof input !== 'string') return null;
-  const code = input.toUpperCase().replace(/[ -]/g, '');
-  return code.length === 10 && [...code].every(char => BACKUP_ALPHABET.includes(char)) ? code : null;
-}
-
-export async function hashBackupCode(code, salt) {
-  const key = await scrypt(normalizeBackupCode(code), Buffer.from(salt, 'hex'), 32, { N: 16384, r: 8, p: 1 });
+export async function hashEmergencyCode(secret, uid, code, salt) {
+  const input = crypto.createHmac('sha256', secret).update(uid + ':' + code).digest();
+  const key = await scrypt(input, Buffer.from(salt, 'hex'), 32, { N: 16384, r: 8, p: 1 });
   return key.toString('hex');
 }
 
-export async function useBackupCode({ db, uid, ipHash, code, now = Date.now }) {
+// Legacy single use records have no lock state.
+export function hasEmergencyCode(data) {
+  return typeof data?.locked === 'boolean' && Number.isInteger(data.fails);
+}
+
+export async function setEmergencyCode({ db, uid, code, secret, now = Date.now }) {
+  if (!fourDigits(code) || /^(\d)\1{3}$/.test(code) ||
+      '0123456789'.includes(code) || '9876543210'.includes(code)) {
+    throw new TwoStepError(400, 'INVALID_EMERGENCY_CODE', 'Choose four digits without a repeated digit throughout or a straight run.');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = await hashEmergencyCode(secret, uid, code, salt);
+  await db.runTransaction(async tx => {
+    tx.set(db.doc('adminBackupCodes/' + uid), { salt, hash, fails: 0, locked: false, updatedAt: now() });
+  });
+}
+
+export async function useEmergencyCode({ db, uid, ipHash, code, secret, now = Date.now }) {
   const ref = db.doc('adminBackupCodes/' + uid);
-  // Reuse the derivation on transaction retries only for the original salt.
-  let salt, actual;
   const failure = await db.runTransaction(async tx => {
     const { refs, account, ip } = await readState(db, tx, uid, ipHash, false);
     const time = now();
     checkAccess(account, ip, time);
-    const backup = (await tx.get(ref)).data();
-    if (normalizeBackupCode(code) && backup && /^[0-9a-f]{32}$/i.test(backup.salt) &&
-        /^[0-9a-f]{64}$/i.test(backup.hash)) {
-      if (!actual) {
-        salt = backup.salt;
-        actual = Buffer.from(await hashBackupCode(code, salt), 'hex');
-      }
-      if (salt === backup.salt && crypto.timingSafeEqual(actual, Buffer.from(backup.hash, 'hex'))) {
-        tx.delete(ref);
+    const data = (await tx.get(ref)).data();
+    if (!hasEmergencyCode(data)) throw new TwoStepError(409, 'EMERGENCY_NOT_SET', 'No emergency code is set.');
+    const locked = extra => new TwoStepError(423, 'EMERGENCY_LOCKED', 'The emergency code is locked.', extra);
+    if (data.locked) throw locked();
+
+    if (fourDigits(code)) {
+      const actual = await hashEmergencyCode(secret, uid, code, data.salt);
+      if (crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(data.hash, 'hex'))) {
+        tx.set(ref, { ...data, fails: 0 });
         return;
       }
     }
+    // Return the error so both rate counters and the lock commit together.
     countFailure(tx, refs, account, ip, time);
-    return new TwoStepError(400, 'BACKUP_WRONG', 'Incorrect backup code.');
+    data.fails++;
+    data.locked = data.fails >= 3;
+    tx.set(ref, data);
+    if (data.locked) return locked({ justLocked: true });
+    return new TwoStepError(400, 'EMERGENCY_WRONG', 'Incorrect emergency code.', { triesLeft: 3 - data.fails });
   });
   if (failure) throw failure;
-  return { ok: true };
+  return { ok: true, event: 'used' };
+}
+
+export async function recordSecurityEvent({ db, type, uid, now = Date.now }) {
+  await db.collection('adminSecurityEvents').add({ type, uid, at: now(), acknowledged: false });
 }

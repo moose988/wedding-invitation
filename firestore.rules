@@ -2152,6 +2152,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /adminSecurityEvents/{id} {
+      allow read, write: if false;
+    }
+
     match /adminBackupCodes/{id} {
       allow read, write: if false;
     }

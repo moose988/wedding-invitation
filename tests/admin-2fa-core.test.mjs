@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
-import { makeBackupCode, normalizeBackupCode, hashBackupCode, useBackupCode, sendCode, verifyCode, hashCode, hashIp, TwoStepError } from '../api/_lib/admin-2fa.js';
+import crypto, { createHash, createHmac } from 'node:crypto';
+import { setEmergencyCode, useEmergencyCode, sendCode, verifyCode, hashCode, hashIp, TwoStepError } from '../api/_lib/admin-2fa.js';
 import { signV4, createAdminMailer } from '../api/_lib/admin-mail.js';
 
 function fakeDb() {
@@ -214,70 +214,55 @@ test('SES validates recipients, signs JSON, drains responses and hides errors', 
   assert.match(request.headers.Authorization, /\/ses\/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date,/);
 });
 
-test('backup alphabet, grouping and normalization', () => {
-  const { code, display } = makeBackupCode({});
-  assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/);
-  assert.equal(display, code.slice(0, 5) + ' ' + code.slice(5));
-  assert.equal(normalizeBackupCode(' ab-cde 23456 '), 'ABCDE23456');
-  for (const value of [null, 123, 'ABCDE2345', 'ABCDE234560', 'ABCDE01IO2']) {
-    assert.equal(normalizeBackupCode(value), null);
-  }
-});
-
-const backupPath = 'adminBackupCodes/a';
-async function backupFixture() {
-  const { db } = fixture(), salt = 'ab'.repeat(16);
-  db.docs.set(backupPath, { salt, hash: await hashBackupCode('ABCDE23456', salt) });
-  return { db, use: (code = 'abcde 23456') => useBackupCode({ db, uid: 'a', ipHash: 'ip', code }) };
+const path = 'adminBackupCodes/a';
+function emergency() {
+  const db = fakeDb();
+  const args = { db, uid: 'a', secret: 'pepper', now: () => 5000, ipHash: 'ip' };
+  return { docs: db.docs, set: code => setEmergencyCode({ ...args, code }),
+    use: code => useEmergencyCode({ ...args, code }) };
 }
 
-test('only one simultaneous backup attempt succeeds and missing codes count as failures', async () => {
-  const { db, use } = await backupFixture();
-  const results = await Promise.allSettled([use(), use()]);
-  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
-  assert.equal(results.find(r => r.reason).reason.code, 'BACKUP_WRONG');
-  assert.equal(db.docs.has(backupPath), false);
-  await rejects(use(), 'BACKUP_WRONG');
-  assert.equal(db.docs.get('adminRate/ip-ip').fails.count, 2);
+test('emergency code validation, scoped derivation, replacement and reuse', async t => {
+  const { docs, set, use } = emergency();
+  await rejects(use('0528'), 'EMERGENCY_NOT_SET', 409);
+  for (const code of [5281, '528', 'abcd', '1111', '0123', '1234', '9876', '3210']) {
+    await rejects(set(code), 'INVALID_EMERGENCY_CODE');
+  }
+  await set('0528');
+  const { salt } = docs.get(path);
+  const input = createHmac('sha256', 'pepper').update('a:0528').digest();
+  const hash = crypto.scryptSync(input, Buffer.from(salt, 'hex'), 32).toString('hex');
+  assert.deepEqual(docs.get(path), { salt, hash, updatedAt: 5000, locked: false, fails: 0 });
+  const compare = t.mock.method(crypto, 'timingSafeEqual');
+  await rejects(use('6528'), 'EMERGENCY_WRONG', 400, { triesLeft: 2 });
+  await rejects(use('bad'), 'EMERGENCY_WRONG', 400, { triesLeft: 1 });
+  assert.deepEqual(await use('0528'), { ok: true, event: 'used' });
+  assert.ok(compare.mock.callCount() >= 2);
+  assert.equal(docs.get(path).fails, 0);
+  await use('0528');
+  await set('8205');
+  assert.notEqual(docs.get(path).salt, salt);
+  await rejects(use('0528'), 'EMERGENCY_WRONG');
 });
 
-test('wrong and malformed backups share email limits and lock even the correct code', async () => {
-  const { db, use } = await backupFixture();
-  await rejects(use('ABCDE23457'), 'BACKUP_WRONG');
-  for (let i = 1; i < 10; i++) await rejects(use('bad'), 'BACKUP_WRONG');
-  for (const key of ['acct-a', 'ip-ip']) assert.equal(db.docs.get('adminRate/' + key).fails.count, 10);
-  await rejects(use(), 'LOCKED', 429);
-  db.docs.delete('adminRate/acct-a');
-  db.docs.get('adminRate/ip-ip').fails.count = 30;
-  await rejects(use(), 'RATE_LIMITED', 429);
-  assert.ok(db.docs.has(backupPath));
+test('concurrent misses lock once and further attempts cost nothing', async () => {
+  const { docs, set, use } = emergency();
+  await set('0528');
+  await rejects(use('bad'), 'EMERGENCY_WRONG');
+  await rejects(use('bad'), 'EMERGENCY_WRONG');
+  const results = await Promise.allSettled([use('bad'), use('bad')]);
+  assert.equal(results.filter(r => r.reason.extra.justLocked).length, 1);
+  await rejects(use('0528'), 'EMERGENCY_LOCKED', 423, {});
+  assert.equal(docs.get(path).fails, 3);
+  for (const key of ['acct-a', 'ip-ip']) assert.equal(docs.get('adminRate/' + key).fails.count, 3);
 });
 
-test('backup operator validates email and refuses unsafe targets before connecting', async () => {
-  const { parseCommandLine, resolveTarget, confirmProduction } = await import('../scripts/issue-staff-backup-code.mjs');
-  for (const args of [[], ['--email', 'bad'], ['--other']]) assert.throws(() => parseCommandLine(args));
-  const options = parseCommandLine(['--email', ' A@example.test ']);
-  assert.equal(options.email, 'a@example.test');
-  const local = { FIRESTORE_EMULATOR_HOST: 'localhost:8080', FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099' };
-  assert.equal(resolveTarget(options, local).emulator, true);
-  for (const overrides of [{}, { apply: true }, { project: 'prod' }]) {
-    assert.throws(() => resolveTarget({ ...options, ...overrides }, {}));
-  }
-  const prod = { ...options, apply: true, project: 'prod' };
-  assert.throws(() => resolveTarget(prod, local));
-  assert.throws(() => resolveTarget(prod, { FIRESTORE_EMULATOR_HOST: 'localhost:8080' }));
-  assert.throws(() => resolveTarget(prod, { ...local, FIRESTORE_EMULATOR_HOST: 'remote:8080' }));
-  assert.equal(resolveTarget(prod, {}).emulator, false);
-  await assert.rejects(confirmProduction(prod, { isTTY: true }, { isTTY: false }), /terminal/);
-  const { PassThrough } = await import('node:stream');
-  function answer(text) {
-    const terminal = () => Object.assign(new PassThrough(), { isTTY: true });
-    const input = terminal();
-    const result = confirmProduction(prod, input, terminal());
-    input.end(text);
-    return result;
-  }
-  await assert.rejects(answer('wrong\n'), /Confirmation/);
-  await assert.rejects(answer(''), /Confirmation/);
-  await answer('prod\n');
+test('emergency attempts respect shared account and IP limits', async () => {
+  const { docs, set, use } = emergency();
+  await set('0528');
+  docs.set('adminRate/acct-a', { lockUntil: 6000 });
+  await rejects(use('0528'), 'LOCKED', 429);
+  docs.delete('adminRate/acct-a');
+  docs.set('adminRate/ip-ip', { fails: { start: 5000, count: 30 } });
+  await rejects(use('0528'), 'RATE_LIMITED', 429);
 });

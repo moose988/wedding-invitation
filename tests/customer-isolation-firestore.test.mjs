@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 // Proof that a customer linked to one event reaches nothing else. Every attempt
 // here is one a hand-written client could make; the UI is not involved.
 import test from "node:test";
@@ -50,9 +51,9 @@ async function withEnvironment(projectId, callback) {
   const env = await initializeTestEnvironment({ projectId, firestore: { rules: await readFile(new URL("../firestore.rules", import.meta.url), "utf8") } });
   await env.clearFirestore();
   try {
+    await seedAdmin(env, "admin");
     await env.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
-      await put(db, "platformAdmins/admin", { enabled: true });
       await put(db, "customerDirectory/customer-a", { userId: "customer-a", email: "customer-a@example.test", updatedAt: new Date() });
       await put(db, "customerDirectory/customer-b", { userId: "customer-b", email: "customer-b@example.test", updatedAt: new Date() });
       await put(db, "customerGrants/grant-b", { email: "customer-b@example.test", weddingId: "B", role: "customer", updatedAt: new Date() });
@@ -214,7 +215,7 @@ test("a forged discovery hint grants nothing", { skip }, async () => {
 });
 
 test("a multi-event customer reaches A and C but not B", { skip }, async () => {
-  await withEnvironment("demo-isolation-multi", async ({ dbFor }) => {
+  await withEnvironment("demo-isolation-multi", async ({ env, dbFor }) => {
     const multi = dbFor("multi");
     assert.deepEqual((await api.getDocs(api.collection(multi, "users/multi/weddingAccess"))).docs.map((row) => row.id).sort(), ["A", "C"]);
     for (const id of ["A", "C"]) {
@@ -227,7 +228,7 @@ test("a multi-event customer reaches A and C but not B", { skip }, async () => {
     await assertEventClosed(multi, "B");
     await assertFails(api.updateDoc(api.doc(multi, "weddings/B/guests/g"), { fullName: "Hijack", updatedAt: now() }));
     // Removal from one event leaves the other in place.
-    const admin = dbFor("admin");
+    const admin = adminDb(env, "admin");
     await assertSucceeds(api.deleteDoc(api.doc(admin, "weddings/C/dashboardUsers/multi")));
     await assertEventClosed(multi, "C");
     await assertSucceeds(api.getDoc(api.doc(multi, "weddings/A")));

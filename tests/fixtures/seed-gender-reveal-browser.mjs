@@ -1,3 +1,4 @@
+import { seedAdmin } from "./admin-session.mjs";
 import { readFile } from "node:fs/promises";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import * as firestore from "firebase/firestore";
@@ -67,6 +68,13 @@ const eventB = {
 };
 
 try {
+  const claims = await seedAdmin(env, admin.uid);
+  const result = await fetch(authEndpoint + ":update?key=demo-key", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer owner" },
+    body: JSON.stringify({ localId: admin.uid, customAttributes: JSON.stringify(claims) }),
+  });
+  if (!result.ok) throw new Error("Failed to set admin claims in the Auth emulator.");
   await env.withSecurityRulesDisabled(async (context) => {
     const db = context.firestore();
     // Reset only this named synthetic event so repeated browser runs have a
@@ -79,7 +87,6 @@ try {
       const rows = await firestore.getDocs(firestore.collection(db, `weddings/${eventAId}/${collectionName}`));
       for (const row of rows.docs) await firestore.deleteDoc(row.ref);
     }
-    await firestore.setDoc(firestore.doc(db, `platformAdmins/${admin.uid}`), { enabled: true });
     for (const [eventId, event, customers] of [
       [eventAId, eventA, [customerA, customerA2]],
       [eventBId, eventB, [customerB]],

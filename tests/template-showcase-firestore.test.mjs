@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 // Security rules for the template work: every template a customer can pick must publish,
 // and the customer templates page setting (siteSettings/templateShowcase) is public to read
 // but only platform admins may change it, with exactly the fields the admin tab writes.
@@ -39,11 +40,11 @@ test("the templates page setting: anyone reads it, only an enabled platform admi
   const env = await initializeTestEnvironment({ projectId: "demo-template-showcase", firestore: { rules: await rules() } });
   const valid = (uid, extra = {}) => ({ hidden: ["ember"], whatsapp: "971500000001", updatedAt: api.serverTimestamp(), updatedBy: uid, ...extra });
   try {
+    await seedAdmin(env, "admin");
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await api.setDoc(api.doc(ctx.firestore(), "platformAdmins/admin"), { enabled: true });
       await api.setDoc(api.doc(ctx.firestore(), "platformAdmins/old-admin"), { enabled: false });
     });
-    const admin = env.authenticatedContext("admin").firestore();
+    const admin = adminDb(env, "admin");
     const ref = db => api.doc(db, SETTINGS);
 
     // Writes by anyone who is not an enabled platform admin are refused.

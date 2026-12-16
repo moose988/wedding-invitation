@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb as sessionDb } from "./fixtures/admin-session.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -29,9 +30,9 @@ test("Gender Reveal Spark rules enforce category creation, atomic RSVP uniquenes
   const additionalSessions = [];
   try {
     await env.clearFirestore();
+    await seedAdmin(env, "platform-admin");
     await env.withSecurityRulesDisabled(async (context) => {
       const adminDb = context.firestore();
-      await setDoc(doc(adminDb, "platformAdmins/platform-admin"), { enabled: true });
       await setDoc(doc(adminDb, `weddings/${eventId}`), event);
       await setDoc(doc(adminDb, `weddings/${eventId}/publicEvent/details`), { ...publicEventData(event), updatedAt: new Date() });
       await setDoc(doc(adminDb, `weddings/${eventId}/dashboardUsers/event-customer`), {
@@ -42,7 +43,7 @@ test("Gender Reveal Spark rules enforce category creation, atomic RSVP uniquenes
       await setDoc(doc(adminDb, `weddings/${otherEventId}/publicEvent/details`), { ...publicEventData(other), updatedAt: new Date() });
     });
 
-    const adminDb = env.authenticatedContext("platform-admin").firestore();
+    const adminDb = sessionDb(env, "platform-admin");
     const created = {
       ...genderRevealEmulatorFixture,
       ownerUserId: "platform-admin",

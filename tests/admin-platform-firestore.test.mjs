@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -32,8 +33,8 @@ const now = () => api.serverTimestamp();
 test("two platform admins hold every right on an event owned by a third, without any membership", { skip }, async () => {
   const env = await environment("demo-admin-parity");
   try {
+    for (const uid of ["third-admin", "admin-one", "admin-two"]) await seedAdmin(env, uid);
     await seed(env, async (db) => {
-      for (const uid of ["third-admin", "admin-one", "admin-two"]) await put(db, `platformAdmins/${uid}`, { enabled: true });
       await put(db, "platformAdmins/disabled-admin", { enabled: false });
       await put(db, "weddings/e", event);
       await put(db, "weddings/e/dashboardUsers/third-admin", { userId: "third-admin", email: "third-admin@example.test", role: "owner", canViewDashboard: true, canEditGuests: true, canEditSeating: true, canCheckIn: true, canManageUsers: true });
@@ -43,7 +44,7 @@ test("two platform admins hold every right on an event owned by a third, without
       await put(db, "weddings/e/customerAudit/existing", { actorUid: "x" });
     });
     for (const [uid, other] of [["admin-one", "admin-two"], ["admin-two", "admin-one"]]) {
-      const db = dbFor(env, uid);
+      const db = adminDb(env, uid);
       const wedding = (await assertSucceeds(api.getDoc(api.doc(db, "weddings/e")))).data();
       await assertSucceeds(api.getDocs(api.collection(db, "weddings")));
       await assertSucceeds(api.getDocs(api.query(api.collection(db, "weddings"), api.where("status", "==", "active"))));
@@ -128,7 +129,7 @@ test("two platform admins hold every right on an event owned by a third, without
     }
 
     // Admin deletion path, including cleanup, on an event someone else owns.
-    const admin = dbFor(env, "admin-one");
+    const admin = adminDb(env, "admin-one");
     await assertFails(api.deleteDoc(api.doc(admin, "weddings/e")));
     await assertSucceeds(api.updateDoc(api.doc(admin, "weddings/e"), { deleting: true, updatedAt: now() }));
     await assertSucceeds(api.deleteDoc(api.doc(admin, "weddings/e/customerAudit/existing")));
@@ -140,9 +141,9 @@ test("two platform admins hold every right on an event owned by a third, without
 test("an admin who also holds a restricted membership keeps full rights; the member alone does not", { skip }, async () => {
   const env = await environment("demo-admin-dual-role");
   try {
+    await seedAdmin(env, "dual-seating");
+    await seedAdmin(env, "dual-customer");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/dual-customer", { enabled: true });
-      await put(db, "platformAdmins/dual-seating", { enabled: true });
       await put(db, "weddings/e", event);
       await put(db, "weddings/e/dashboardUsers/dual-customer", customerMembership("dual-customer", "dual-customer@example.test", new Date()));
       await put(db, "weddings/e/dashboardUsers/plain-customer", customerMembership("plain-customer", "plain-customer@example.test", new Date()));
@@ -150,7 +151,7 @@ test("an admin who also holds a restricted membership keeps full rights; the mem
       await put(db, "weddings/e/dashboardUsers/seat-member", seatingMember);
       await put(db, "weddings/e/guests/g", guest);
     });
-    const dualCustomer = dbFor(env, "dual-customer"), dualSeating = dbFor(env, "dual-seating");
+    const dualCustomer = adminDb(env, "dual-customer"), dualSeating = adminDb(env, "dual-seating");
     const customer = dbFor(env, "plain-customer"), seating = dbFor(env, "seat-member");
     await assertSucceeds(api.updateDoc(api.doc(dualCustomer, "weddings/e"), { status: "upcoming", updatedAt: now() }));
     await assertSucceeds(api.updateDoc(api.doc(dualCustomer, "weddings/e"), { showInvitationQr: false, updatedAt: now() }));
@@ -178,8 +179,8 @@ function auditEntry(uid, overrides = {}) {
 test("the customer audit trail is append-only, customer-written and administrator-read", { skip }, async () => {
   const env = await environment("demo-customer-audit");
   try {
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
       await put(db, "weddings/e", { ...event, ownerUserId: "admin" });
       await put(db, "weddings/other", { ...event, ownerUserId: "admin" });
       await put(db, "weddings/e/dashboardUsers/customer", customerMembership("customer", "customer@example.test", new Date()));
@@ -187,7 +188,7 @@ test("the customer audit trail is append-only, customer-written and administrato
       await put(db, "weddings/e/dashboardUsers/seat-member", seatingMember);
       await put(db, "weddings/e/customerAudit/seeded", { actorUid: "customer" });
     });
-    const customer = dbFor(env, "customer"), admin = dbFor(env, "admin"), seating = dbFor(env, "seat-member");
+    const customer = dbFor(env, "customer"), admin = adminDb(env, "admin"), seating = dbFor(env, "seat-member");
     const stranger = dbFor(env, "stranger"), anonymous = env.unauthenticatedContext().firestore();
     const audit = "weddings/e/customerAudit";
 
@@ -276,15 +277,15 @@ function quoteRecord(overrides = {}) {
 test("clients and quotations are platform-admin only and strictly validated", { skip }, async () => {
   const env = await environment("demo-clients");
   try {
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
       await put(db, "platformAdmins/disabled", { enabled: false });
       await put(db, "weddings/e", { ...event, ownerUserId: "admin" });
       await put(db, "weddings/e/dashboardUsers/customer", customerMembership("customer", "customer@example.test", new Date()));
       await put(db, "clients/seeded", { name: "Seeded" });
       await put(db, "clients/seeded/quotes/q", { number: "1" });
     });
-    const admin = dbFor(env, "admin");
+    const admin = adminDb(env, "admin");
     const denied = [dbFor(env, "customer"), dbFor(env, "disabled"), dbFor(env, "stranger"), env.unauthenticatedContext().firestore()];
     for (const db of denied) {
       await assertFails(api.getDoc(api.doc(db, "clients/seeded")));
@@ -409,14 +410,14 @@ async function seedDemo(db, id, fields, category = "wedding_engagement") {
 test("demo metadata is server-owned even for platform administrators", { skip }, async () => {
   const env = await environment("demo-demo-create");
   try {
+    await seedAdmin(env, "second");
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
-      await put(db, "platformAdmins/second", { enabled: true });
       await put(db, "weddings/plain", { ...event, ownerUserId: "admin" });
       await put(db, "weddings/plain/dashboardUsers/customer", customerMembership("customer", "customer@example.test", new Date()));
       await put(db, "weddings/demo", { ...event, ownerUserId: "admin", isDemo: true, demoExpiresAt: inHours(23.5), demoAccountUid: "demo-fixture" });
     });
-    const admin = dbFor(env, "admin"), customer = dbFor(env, "customer");
+    const admin = adminDb(env, "admin"), customer = dbFor(env, "customer");
     const draft = { ...event, ownerUserId: "admin" };
     await assertSucceeds(api.getDoc(api.doc(admin, "weddings/demo")));
     await assertSucceeds(put(admin, "weddings/ordinary", draft));
@@ -439,7 +440,7 @@ test("demo metadata is server-owned even for platform administrators", { skip },
     }
 
     // No client, administrators included, can extend, shorten, clear or add these.
-    const second = dbFor(env, "second");
+    const second = adminDb(env, "second");
     for (const db of [admin, second]) {
       await assertFails(api.updateDoc(api.doc(db, "weddings/demo"), { demoExpiresAt: inHours(48), updatedAt: now() }));
       await assertFails(api.updateDoc(api.doc(db, "weddings/demo"), { isDemo: false, updatedAt: now() }));
@@ -455,9 +456,9 @@ test("demo metadata is server-owned even for platform administrators", { skip },
 test("an expired demo closes to members and the public, stays open to admins; live demos and ordinary events are unchanged", { skip }, async () => {
   const env = await environment("demo-demo-expiry");
   try {
+    await seedAdmin(env, "second");
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
-      await put(db, "platformAdmins/second", { enabled: true });
       await seedDemo(db, "expired", { isDemo: true, demoExpiresAt: inHours(-1) });
       await seedDemo(db, "live", { isDemo: true, demoExpiresAt: inHours(23) });
       await seedDemo(db, "ordinary", {});
@@ -510,7 +511,7 @@ test("an expired demo closes to members and the public, stays open to admins; li
 
       // Administrators keep everything, whether or not they own the event.
       for (const uid of ["admin", "second"]) {
-        const admin = dbFor(env, uid);
+        const admin = adminDb(env, uid);
         await assertSucceeds(api.getDoc(api.doc(admin, `weddings/${id}`)));
         for (const [name, docId] of SUBCOLLECTIONS) {
           // These two are closed to administrators on every event, or open only on gender reveals.
@@ -558,8 +559,8 @@ test("an expired demo refuses grant redemption and owner cleanup, and an admin c
   try {
     const email = "invited@example.test";
     const claims = { email, email_verified: true };
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
       for (const id of ["expired", "live"]) {
         await put(db, `weddings/${id}`, { ...event, ownerUserId: "former-admin-owner", isDemo: true, demoExpiresAt: inHours(id === "live" ? 23 : -1) });
         await put(db, `customerGrants/grant-${id}`, { email, weddingId: id, role: "customer", updatedAt: new Date() });
@@ -577,7 +578,7 @@ test("an expired demo refuses grant redemption and owner cleanup, and an admin c
     await assertFails(redeem("expired"));
     await assertSucceeds(redeem("live"));
 
-    const owner = dbFor(env, "former-admin-owner"), admin = dbFor(env, "admin");
+    const owner = dbFor(env, "former-admin-owner"), admin = adminDb(env, "admin");
     await assertFails(api.getDocs(api.collection(owner, "weddings/expired-deleting/guests")));
     await assertFails(api.deleteDoc(api.doc(owner, "weddings/expired-deleting/guests/g")));
     await assertFails(api.deleteDoc(api.doc(owner, "weddings/expired-deleting")));
@@ -594,8 +595,8 @@ test("the largest customer transactions stay inside the rules budget on a live d
   try {
     const seats = Array.from({ length: 12 }, (_, i) => ({ id: `c${i + 1}`, seatNumber: i + 1, x: 20, y: 20 }));
     const layout = { ...table, capacity: 12, seatCount: 12, chairs: seats };
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
       for (const [id, fields] of [["live", { isDemo: true, demoExpiresAt: inHours(23) }], ["ordinary", {}]]) {
         await put(db, `weddings/${id}`, { ...event, ownerUserId: "former-admin-owner", eventTitle: "Synthetic party", ...fields });
         await put(db, `weddings/${id}/dashboardUsers/customer`, customerMembership("customer", "customer@example.test", new Date()));
@@ -607,7 +608,7 @@ test("the largest customer transactions stay inside the rules budget on a live d
     });
     const full = { ...layout, chairs: seats.map((chair, i) => i < 11 ? { ...chair, assignment: { guestId: "g", partyMemberIndex: i, personKey: i ? `guest-${i}` : "main", side: "family" } } : chair) };
     for (const [uid, id, customer] of [["customer", "live", true], ["customer", "ordinary", true], ["admin", "live", false], ["admin", "ordinary", false]]) {
-      const db = dbFor(env, uid);
+      const db = customer ? dbFor(env, uid) : adminDb(env, uid);
       await assertSucceeds(api.runTransaction(db, (transaction) => persistCanonicalSeatDiff({ api, db, weddingId: id, transaction, beforeTables: [layout], afterTables: [full] })));
       assert.equal((await api.getDocs(api.collection(db, `weddings/${id}/seatAssignments`))).size, 11);
       if (customer) await assertSucceeds(syncCustomerEventProjections(api, db, id));
@@ -627,16 +628,16 @@ function noteRecord(uid, overrides = {}) {
 test("client notes are a platform-admin timeline with an exact, validated shape", { skip }, async () => {
   const env = await environment("demo-client-notes");
   try {
+    await seedAdmin(env, "second");
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
-      await put(db, "platformAdmins/second", { enabled: true });
       await put(db, "platformAdmins/disabled", { enabled: false });
       await put(db, "weddings/e", { ...event, ownerUserId: "admin" });
       await put(db, "weddings/e/dashboardUsers/customer", customerMembership("customer", "customer@example.test", new Date()));
       await put(db, "clients/c", { name: "Seeded client" });
       await put(db, "clients/c/notes/seeded", { text: "Seeded", authorUid: "admin", authorName: "Shadi" });
     });
-    const admin = dbFor(env, "admin"), second = dbFor(env, "second");
+    const admin = adminDb(env, "admin"), second = adminDb(env, "second");
     const notes = "clients/c/notes";
 
     // Everyone else is denied every operation, including collection-group reads.
@@ -718,15 +719,15 @@ function projection(event, music = {}) {
 test("event music: platform admins set it, the public projection carries mode and version only", { skip }, async () => {
   const env = await environment("demo-music");
   try {
+    await seedAdmin(env, "second");
+    await seedAdmin(env, "admin");
     await seed(env, async (db) => {
-      await put(db, "platformAdmins/admin", { enabled: true });
-      await put(db, "platformAdmins/second", { enabled: true });
       await put(db, "weddings/e", { ...event, ownerUserId: "former-admin-owner" });
       await put(db, "weddings/e/dashboardUsers/customer", customerMembership("customer", "customer@example.test", new Date()));
       await put(db, "weddings/e/dashboardUsers/former-admin-owner", { userId: "former-admin-owner", email: "former-admin-owner@example.test", role: "owner", canViewDashboard: true, canEditGuests: true, canEditSeating: true, canCheckIn: true, canManageUsers: true, canEditEventDetails: true });
       await put(db, "weddings/e/dashboardUsers/seat-member", seatingMember);
     });
-    const admin = dbFor(env, "admin"), second = dbFor(env, "second"), customer = dbFor(env, "customer");
+    const admin = adminDb(env, "admin"), second = adminDb(env, "second"), customer = dbFor(env, "customer");
     const owner = dbFor(env, "former-admin-owner"), seating = dbFor(env, "seat-member");
     const eventRef = (db) => api.doc(db, "weddings/e");
     const details = (db) => api.doc(db, "weddings/e/publicEvent/details");

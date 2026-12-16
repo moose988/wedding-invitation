@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -37,7 +38,8 @@ test("actual guest-save and shared publishing paths remain bounded, live and iso
   const guest = { fullName: "Synthetic Guest", phone: "440000000000", side: "bride", additionalGuests: 2, additionalGuestAllowance: 2, rsvpStatus: "confirmed", rsvpMessage: "keep response", notes: "private fixture note", seatingAssignments: [], tableId: "", tableName: "", seatNumber: "", checkedIn: false, checkedInAt: null, inviteSentAt: null, reminderSentAt: null };
   const chairs = Array.from({ length: 11 }, (_, index) => ({ id: `c${index + 1}`, seatNumber: index + 1, x: 20, y: 20 }));
   const table = { id: "t", name: "Synthetic Table", shape: "round", x: 20, y: 20, width: 180, height: 180, rotation: 0, capacity: 11, seatCount: 11, tableColor: "#ffffff", borderColor: "#aaaaaa", chairColor: "#123456", chairs };
-  const db = env.authenticatedContext("customer").firestore(), admin = env.authenticatedContext("admin").firestore(), anonymous = env.unauthenticatedContext().firestore();
+  await seedAdmin(env, "admin");
+  const db = env.authenticatedContext("customer").firestore(), admin = adminDb(env, "admin"), anonymous = env.unauthenticatedContext().firestore();
   const spy = instrument(api), p = createDashboardPersistence({ api: spy.api, db, weddingId: "a" });
   const adminPublisher = createDashboardPersistence({ api, db: admin, weddingId: "a" });
   const ref = (database, ...parts) => api.doc(database, "weddings", "a", ...parts);
@@ -45,7 +47,6 @@ test("actual guest-save and shared publishing paths remain bounded, live and iso
   try {
     await env.withSecurityRulesDisabled(async (context) => {
       const seed = context.firestore();
-      await api.setDoc(api.doc(seed, "platformAdmins/admin"), { enabled: true });
       for (const id of ["a", "b"]) await api.setDoc(api.doc(seed, "weddings", id), event);
       for (const uid of ["customer", "admin"]) await api.setDoc(ref(seed, "dashboardUsers", uid), { ...customerMembership(uid, `${uid}@example.test`, new Date()), ...(uid === "admin" ? { role: "admin", canCheckIn: true, canManageUsers: true } : {}) });
       await api.setDoc(ref(seed, "tables", "t"), table);

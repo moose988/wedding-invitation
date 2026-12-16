@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -15,16 +16,16 @@ test("customer lifecycle, canonical operations, isolation, pending grants and re
   const guest = { fullName: "Synthetic Guest", phone: "971500000000", side: "bride", additionalGuests: 1, additionalGuestAllowance: 1, rsvpStatus: "pending", rsvpMessage: "", seatingAssignments: [], tableId: "", tableName: "", seatNumber: "", checkedIn: false, checkedInAt: null, notes: "private", inviteSentAt: null, reminderSentAt: null };
   const dbFor = (uid, claims = {}) => env.authenticatedContext(uid, { email: `${uid}@example.test`, ...claims }).firestore();
   try {
+    await seedAdmin(env, "admin");
     await env.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
-      await api.setDoc(api.doc(db, "platformAdmins/admin"), { enabled: true });
       for (const id of ["a", "b"]) {
         await api.setDoc(api.doc(db, `weddings/${id}`), { ...event, eventTitle: `Synthetic event ${id}` });
         await api.setDoc(api.doc(db, `weddings/${id}/dashboardUsers/admin`), { ...customerMembership("admin", "admin@example.test", new Date()), role: "admin", canManageUsers: true });
         await api.setDoc(api.doc(db, `weddings/${id}/publicSummary/summary`), { ...event, eventId: id });
       }
     });
-    const admin = dbFor("admin");
+    const admin = adminDb(env, "admin");
     for (const [uid, events] of [["customer-a", ["a"]], ["customer-b", ["b"]], ["customer-c", ["a"]], ["multi", ["a", "b"]]]) {
       for (const id of events) await assertSucceeds(assignCustomer(api, admin, id, { ...event, eventTitle: `Synthetic event ${id}` }, { userId: uid, email: `${uid}@example.test` }));
     }

@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -13,9 +14,9 @@ test('guest mirrors stay atomic and event deletion closes and removes pending gr
     await env.clearFirestore();
     const event = { ownerUserId: 'owner', eventTitle: 'Regression event', eventCategory: 'wedding_engagement', status: 'active', seatingEnabled: true, seatingSchemaVersion: 2, hallObjects: [], schedule: [] };
     const guest = { fullName: 'Regression Guest', phone: '971500000000', side: 'bride', additionalGuests: 0, additionalGuestAllowance: 0, rsvpStatus: 'pending', rsvpMessage: '', checkedIn: false, checkedInAt: null, tableId: '', tableName: '', seatNumber: '', seatingAssignments: [] };
+    await seedAdmin(env, "admin");
     await env.withSecurityRulesDisabled(async c => {
       const db = c.firestore();
-      await api.setDoc(api.doc(db, 'platformAdmins/admin'), { enabled: true });
       await api.setDoc(api.doc(db, 'weddings/a'), event);
       await api.setDoc(api.doc(db, 'weddings/b'), event);
       await api.setDoc(api.doc(db, 'weddings/a/dashboardUsers/staff'), { userId: 'staff', canCheckIn: true, allowedSide: 'all', canViewDashboard: false });
@@ -25,7 +26,7 @@ test('guest mirrors stay atomic and event deletion closes and removes pending gr
         await api.setDoc(api.doc(db, `weddings/a/checkinGuests/${id}`), checkinGuestData(id, guest));
       }
     });
-    const admin = env.authenticatedContext('admin').firestore();
+    const admin = adminDb(env, "admin");
     const owner = env.authenticatedContext('owner').firestore();
     const staff = env.authenticatedContext('staff').firestore();
     const get = async (kind, id = 'g') => (await api.getDoc(api.doc(admin, `weddings/a/${kind}/${id}`))).data();

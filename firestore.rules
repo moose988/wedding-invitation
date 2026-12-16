@@ -1,23 +1,56 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function adminRecordPath() {
+      return /databases/$(database)/documents/platformAdmins/$(request.auth.uid);
+    }
+
+    function hasEnabledAdminRecord() {
+      let admin = get(adminRecordPath());
+      return admin != null && admin.data.enabled == true;
+    }
+
+    function isAdminIdentity() {
+      return request.auth != null && hasEnabledAdminRecord();
+    }
+
+    function matchesAdminSession(sid, until, allowNonAdmin) {
+      let admin = get(adminRecordPath());
+      return (admin == null || admin.data.enabled != true)
+        ? allowNonAdmin
+        : sid == admin.data.get("admin2faSid", "")
+          && until == admin.data.get("admin2faUntil", 0);
+    }
+
+    // Only ordinary signed-in grants accept a missing or disabled admin record.
+    // Check claims before loading the record, even for a rejected staff token.
+    function validAdminSession(allowNonAdmin) {
+      let sid = request.auth.token.get("admin2faSid", "");
+      let until = request.auth.token.get("admin2faUntil", 0);
+      return sid is string && sid.size() > 0 && until is int
+        && request.time < timestamp.value(until * 1000)
+        ? matchesAdminSession(sid, until, allowNonAdmin)
+        : allowNonAdmin && !isAdminIdentity();
+    }
+
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null && ("admin2faSid" in request.auth.token
+        ? validAdminSession(true) : !hasEnabledAdminRecord());
     }
 
     // Provisioned only through trusted IAM credentials. All client writes,
     // including writes by administrators, are denied below.
     function isPlatformAdmin() {
-      return isSignedIn() && exists(/databases/$(database)/documents/platformAdmins/$(request.auth.uid))
-        && get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data.enabled == true;
+      return request.auth != null && validAdminSession(false);
     }
 
     // A platform administrator who also holds a customer membership keeps full
     // administrator rights. Customers are read last so ordinary organizers pay
     // no extra document read.
     function isCustomer(weddingId) {
-      return isSignedIn() && exists(dashboardUserPath(weddingId)) && dashboardUser(weddingId).data.get("role", "") == "customer"
-        && !isPlatformAdmin();
+      return request.auth != null && exists(dashboardUserPath(weddingId))
+        && dashboardUser(weddingId).data.get("role", "") == "customer"
+        && !isAdminIdentity() && isSignedIn();
     }
 
     // Demo expiry. Ordinary events stop at the first comparison, so they pay no
@@ -42,15 +75,15 @@ service cloud.firestore {
     }
 
     function isEventOwner(weddingId) {
-      return isSignedIn() && exists(/databases/$(database)/documents/weddings/$(weddingId))
-        && (isPlatformAdmin() || (get(/databases/$(database)/documents/weddings/$(weddingId)).data.ownerUserId == request.auth.uid
+      return exists(/databases/$(database)/documents/weddings/$(weddingId))
+        && (isPlatformAdmin() || (isSignedIn() && get(/databases/$(database)/documents/weddings/$(weddingId)).data.ownerUserId == request.auth.uid
           && demoOpen(get(/databases/$(database)/documents/weddings/$(weddingId)).data)));
     }
 
     // The recorded owner of the event document being updated. Administrator
     // access is granted separately by the callers.
     function isRecordedOwner() {
-      return request.auth.uid == resource.data.ownerUserId && demoOpen(resource.data);
+      return isSignedIn() && request.auth.uid == resource.data.ownerUserId && demoOpen(resource.data);
     }
 
     function dashboardUserPath(weddingId) {
@@ -212,9 +245,9 @@ service cloud.firestore {
 
     function isEventDeletingOwner(weddingId) {
       let eventPath = /databases/$(database)/documents/weddings/$(weddingId);
-      return isSignedIn() && exists(eventPath)
+      return exists(eventPath)
         && get(eventPath).data.get("deleting", false) == true
-        && ((get(eventPath).data.get("ownerUserId", "") == request.auth.uid && demoOpen(get(eventPath).data)) || isPlatformAdmin());
+        && ((isSignedIn() && get(eventPath).data.get("ownerUserId", "") == request.auth.uid && demoOpen(get(eventPath).data)) || isPlatformAdmin());
     }
 
     function validDashboardMembership(data, userId) {
@@ -596,14 +629,13 @@ service cloud.firestore {
       let eventPath = /databases/$(database)/documents/weddings/$(weddingId);
       let memberPath = dashboardUserPath(weddingId);
       let guestPath = /databases/$(database)/documents/weddings/$(weddingId)/guests/$(guestId);
-      return isSignedIn() && exists(eventPath)
+      return exists(eventPath)
         && get(eventPath).data.get("deleting", false) != true && demoOpen(get(eventPath).data)
-        && ((exists(memberPath)
+        && (isPlatformAdmin() || (isSignedIn() && exists(memberPath)
           && get(memberPath).data.get("canEditGuests", false) == true
           && (get(memberPath).data.get("seatingOnly", false) != true
             || (isSeatingOnlyDashboardAccount(weddingId) && exists(guestPath)
-              && seatingAccountMayReadGuest(weddingId, get(guestPath).data))))
-          || isPlatformAdmin());
+              && seatingAccountMayReadGuest(weddingId, get(guestPath).data)))));
     }
 
     function canManageInvitationCandidate(weddingId) {
@@ -794,6 +826,21 @@ service cloud.firestore {
 
     function canonicalCustomerInvitation(weddingId, token, data) {
       return !isCustomer(weddingId) || canonicalCustomerInvitationData(weddingId, token, data);
+    }
+
+    function validOrganizerInvitationCreate(weddingId, token, data) {
+      let binding = getAfter(invitationTokenPath(weddingId, token)).data;
+      let guest = getAfter(/databases/$(database)/documents/weddings/$(weddingId)/guests/$(binding.guestId)).data;
+      return canManageInvitationForGuest(weddingId, binding.guestId)
+        && validInvitationToken(token)
+        && validInvitationProjection(data, weddingId)
+        && canonicalCustomerInvitation(weddingId, token, data)
+        && binding.status == "active"
+        && binding.purpose == "guest-invitation"
+        && binding.expiresAt == data.expiresAt
+        && guest.fullName == data.guest.fullName
+        && invitationGuestAllowance(guest) == data.guest.additionalGuestAllowance
+        && data.updatedAt == request.time;
     }
 
     function canonicalPublicAssignmentAt(projected, canonical, index) {
@@ -1398,20 +1445,23 @@ service cloud.firestore {
         && line.totalFils == line.quantity * line.unitPriceFils && line.totalFils >= 0;
     }
 
-    function validQuoteLineAt(lines, index) {
-      return index >= lines.size() || validQuoteLine(lines[index]);
-    }
-
     // Rules have no loops, so each line is checked by index. Ten checks is what
     // fits the budget with every optional field present; the emulator test proves
     // it for create and update. Quotes are admin-only, so later lines are bounded
     // by count and validated by the UI, which also computes subtotalFils.
     function validQuoteLines(lines) {
-      return lines is list && lines.size() > 0 && lines.size() <= 50
-        && validQuoteLineAt(lines, 0) && validQuoteLineAt(lines, 1) && validQuoteLineAt(lines, 2)
-        && validQuoteLineAt(lines, 3) && validQuoteLineAt(lines, 4) && validQuoteLineAt(lines, 5)
-        && validQuoteLineAt(lines, 6) && validQuoteLineAt(lines, 7) && validQuoteLineAt(lines, 8)
-        && validQuoteLineAt(lines, 9);
+      let count = lines is list ? lines.size() : 0;
+      return count > 0 && count <= 50
+        && validQuoteLine(lines[0])
+        && (count <= 1 || validQuoteLine(lines[1]))
+        && (count <= 2 || validQuoteLine(lines[2]))
+        && (count <= 3 || validQuoteLine(lines[3]))
+        && (count <= 4 || validQuoteLine(lines[4]))
+        && (count <= 5 || validQuoteLine(lines[5]))
+        && (count <= 6 || validQuoteLine(lines[6]))
+        && (count <= 7 || validQuoteLine(lines[7]))
+        && (count <= 8 || validQuoteLine(lines[8]))
+        && (count <= 9 || validQuoteLine(lines[9]));
     }
 
     function validQuoteTotals(totals) {
@@ -1890,18 +1940,18 @@ service cloud.firestore {
         }
         allow get: if (isEventOwner(weddingId) || (capabilityIsActive() && invitationEventExists(weddingId)));
         allow list: if isEventOwner(weddingId);
-        allow create: if !isCustomer(weddingId) && canManageGuestRecords(weddingId)
+        allow create: if !isCustomer(weddingId) && isSignedIn() && canManageGuestRecords(weddingId)
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.status == "preparing"
           && validSenderCapability(request.resource.data);
-        allow update: if !isCustomer(weddingId) && (isEventOwner(weddingId) || (canManageGuestRecords(weddingId) && resource.data.createdBy == request.auth.uid))
+        allow update: if !isCustomer(weddingId) && (isEventOwner(weddingId) || (isSignedIn() && canManageGuestRecords(weddingId) && resource.data.createdBy == request.auth.uid))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "updatedAt"])
           && request.resource.data.status in ["active", "revoked"]
           && request.resource.data.updatedAt == request.time
           && (request.resource.data.status != "active" || (resource.data.status == "preparing"
             && exists(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)/recipients/0000)));
         allow delete: if isEventDeletingOwner(weddingId)
-          || (canManageGuestRecords(weddingId) && resource.data.createdBy == request.auth.uid && resource.data.status == "preparing");
+          || (isSignedIn() && canManageGuestRecords(weddingId) && resource.data.createdBy == request.auth.uid && resource.data.status == "preparing");
 
         match /recipients/{chunkId} {
           function validSenderRecipients(data) {
@@ -1918,13 +1968,13 @@ service cloud.firestore {
               && (get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.expiresAt == null
                 || get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.expiresAt > request.time));
           allow list: if false;
-          allow create: if !isCustomer(weddingId) && canManageGuestRecords(weddingId)
+          allow create: if !isCustomer(weddingId) && isSignedIn() && canManageGuestRecords(weddingId)
             && get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.createdBy == request.auth.uid
             && get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.status == "preparing"
             && validSenderRecipients(request.resource.data);
           allow update: if false;
           allow delete: if isEventDeletingOwner(weddingId)
-            || (canManageGuestRecords(weddingId)
+            || (isSignedIn() && canManageGuestRecords(weddingId)
               && get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.createdBy == request.auth.uid
               && get(/databases/$(database)/documents/weddings/$(weddingId)/senderCapabilities/$(capabilityId)).data.status == "preparing");
         }
@@ -1935,17 +1985,7 @@ service cloud.firestore {
         allow list: if false;
         allow create: if isCustomer(weddingId)
           ? customerInvitationWrite(weddingId, guestToken, request.resource.data)
-          : (canManageInvitationForGuest(weddingId,
-            getAfter(invitationTokenPath(weddingId, guestToken)).data.guestId)
-          && validInvitationToken(guestToken)
-          && validInvitationProjection(request.resource.data, weddingId)
-          && canonicalCustomerInvitation(weddingId, guestToken, request.resource.data)
-          && getAfter(invitationTokenPath(weddingId, guestToken)).data.status == "active"
-          && getAfter(invitationTokenPath(weddingId, guestToken)).data.purpose == "guest-invitation"
-          && getAfter(invitationTokenPath(weddingId, guestToken)).data.expiresAt == request.resource.data.expiresAt
-          && getAfter(/databases/$(database)/documents/weddings/$(weddingId)/guests/$(getAfter(invitationTokenPath(weddingId, guestToken)).data.guestId)).data.fullName == request.resource.data.guest.fullName
-          && invitationGuestAllowance(getAfter(/databases/$(database)/documents/weddings/$(weddingId)/guests/$(getAfter(invitationTokenPath(weddingId, guestToken)).data.guestId)).data) == request.resource.data.guest.additionalGuestAllowance
-          && request.resource.data.updatedAt == request.time);
+          : validOrganizerInvitationCreate(weddingId, guestToken, request.resource.data);
         allow update: if isCustomer(weddingId)
           ? customerInvitationWrite(weddingId, guestToken, request.resource.data)
           : (isPublicGuestRsvpUpdate(weddingId, guestToken)
@@ -2015,9 +2055,9 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time;
         // Immutable fields first: a set() evaluates create and update against one
         // shared budget, and this fails at once when the document is new.
-        allow update: if isPlatformAdmin()
-          && request.resource.data.createdAt == resource.data.createdAt
+        allow update: if request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.number == resource.data.number
+          && isPlatformAdmin()
           && validQuoteData(request.resource.data);
       }
 
@@ -2094,8 +2134,16 @@ service cloud.firestore {
     }
 
     match /platformAdmins/{userId} {
-      allow get: if isSignedIn() && request.auth.uid == userId;
+      allow get: if request.auth != null && request.auth.uid == userId;
       allow list, write: if false;
+    }
+
+    match /adminChallenges/{id} {
+      allow read, write: if false;
+    }
+
+    match /adminRate/{id} {
+      allow read, write: if false;
     }
 
     match /customerDirectory/{userId} {

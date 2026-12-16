@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 // Partner applications (partners.html): anyone may send one well-formed
 // application; only enabled platform admins may read, list, change the status
 // of, or delete them. Runs under the Firestore emulator: npm run test:security
@@ -32,13 +33,13 @@ test("anyone may send an application; only enabled platform admins may see or ma
   const env = await initializeTestEnvironment({ projectId: "demo-partner-applications", firestore: { rules: await rules() } });
   const valid = (extra = {}) => ({ ...buildApplication(FORM).data, createdAt: api.serverTimestamp(), ...extra });
   try {
+    await seedAdmin(env, "admin");
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await api.setDoc(api.doc(ctx.firestore(), "platformAdmins/admin"), { enabled: true });
       await api.setDoc(api.doc(ctx.firestore(), "platformAdmins/old-admin"), { enabled: false });
     });
     const visitor = env.unauthenticatedContext().firestore();
     const customer = env.authenticatedContext("customer").firestore();
-    const admin = env.authenticatedContext("admin").firestore();
+    const admin = adminDb(env, "admin");
     const ref = (db, id) => api.doc(db, PARTNER_COLLECTION, id);
 
     // The exact write partners.js makes (a batch set on a new id) works signed out and signed in.

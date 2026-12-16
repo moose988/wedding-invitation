@@ -1,3 +1,4 @@
+import { seedAdmin, adminDb } from "./fixtures/admin-session.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -52,8 +53,8 @@ test("Spark Firestore rules and direct client workflows enforce event, seating, 
   try {
     // The owner can create the event and its own authoritative membership in
     // one batch. No self-promotion write is required after event creation.
-    await env.withSecurityRulesDisabled((context) => firestore.setDoc(firestore.doc(context.firestore(), "platformAdmins/owner-a"), { enabled: true }));
-    const ownerBootstrap = env.authenticatedContext("owner-a").firestore();
+    await seedAdmin(env, "owner-a");
+    const ownerBootstrap = adminDb(env, "owner-a");
     const bootstrap = firestore.writeBatch(ownerBootstrap);
     bootstrap.set(firestore.doc(ownerBootstrap, "weddings/event-a"), event("owner-a", "A & B"));
     bootstrap.set(firestore.doc(ownerBootstrap, "weddings/event-a/dashboardUsers/owner-a"), {

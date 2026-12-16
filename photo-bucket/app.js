@@ -189,7 +189,7 @@ function renderGuest() {
   app.innerHTML = `${brand(false)}<header class="pb-hero"><p class="pb-kicker">A day to remember, together</p><h1 class="pb-event-title" id="eventName" dir="auto">${h(bucket.name)}</h1><div id="eventMeta">${meta()}</div><div class="pb-rule"></div><p class="pb-welcome">The little moments.<br>The big feelings. Your point of view.</p></header>
   <section class="pb-upload" aria-labelledby="uploadHeading"><h2 id="uploadHeading">Share a little joy</h2><p class="pb-subtle">Your memories belong in the picture.</p>${bucket.showUploaderNames ? `<label class="pb-name-field">Your name (optional)<input id="uploaderName" dir="auto" maxlength="40" autocomplete="name" placeholder="So the hosts know who shared it" value="${h(savedName())}"></label>` : ''}<div class="pb-upload-actions"><button type="button" class="pb-primary" id="cameraButton">${icon('camera')}Take a photo</button><button type="button" id="galleryButton">${icon('gallery')}Choose from gallery</button></div><input id="cameraInput" type="file" accept="image/*" capture="environment" hidden><input id="galleryInput" type="file" accept="image/*" multiple hidden>
   <div id="uploadNotice" class="pb-notice pb-notice--warning" role="alert" hidden><p id="uploadNoticeText" dir="auto"></p><button type="button" id="uploadNoticeClose">OK, got it</button></div></section>
-  ${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p><section id="queueSection" hidden aria-label="${online ? 'Upload progress' : 'Local demo processing'}"><div class="pb-section-head"><h2>Saving your moments</h2></div><p class="pb-subtle">${online ? 'Uploading' : 'Local demo processing'} · Keep this page open while saving.</p><div id="queueList" class="pb-queue"></div></section>
+  ${notice()}<p id="message" class="pb-message" role="status" aria-live="polite"></p><section id="queueSection" hidden aria-label="${online ? 'Upload progress' : 'Local demo processing'}"><div class="pb-section-head"><h2 id="queueHeading">Saving your moments</h2></div><p id="queueNote" class="pb-subtle">${online ? 'Uploading' : 'Local demo processing'} · Keep this page open while saving.</p><div id="queueList" class="pb-queue"></div></section>
   <section aria-labelledby="galleryHeading"><div class="pb-section-head"><h2 id="galleryHeading">Your moments</h2><span id="photoCount" class="pb-count"></span></div><div class="pb-gallery-toolbar">${sortControl()}</div><div id="gallery" class="pb-grid">${skeleton.tiles(6)}</div><div id="galleryState" class="pb-state" role="status">Loading your photos…</div></section><footer class="pb-powered-by">Powered by <a href="https://events.qdsystems.ae">QDsystems</a></footer>${dialogs()}`;
 }
 function detailsForm() {
@@ -657,6 +657,9 @@ function onJobChange(job) {
 }
 function renderJobs() {
   const jobs = [...queueStates.values()]; $('#queueSection').hidden = !jobs.length;
+  const allFailed = jobs.length > 0 && jobs.every(job => job.state === 'failed');
+  $('#queueHeading').textContent = allFailed ? 'Not saved yet' : 'Saving your moments';
+  $('#queueNote').textContent = allFailed ? 'These photos are still on this phone. Use Retry or Remove below.' : `${online ? 'Uploading' : 'Local demo processing'} · Keep this page open while saving.`;
   for (const [id, url] of jobUrls) {
     if (queueStates.has(id)) continue;
     URL.revokeObjectURL(url);

@@ -12,6 +12,27 @@ export function customerMembership(userId, email, timestamp) {
   };
 }
 
+export function staffSessionValid(tokenResult, nowMs = Date.now()) {
+  const { admin2faSid, admin2faUntil } = tokenResult?.claims || {};
+  return typeof admin2faSid === "string" && admin2faSid.length > 0 &&
+    Number.isInteger(admin2faUntil) && nowMs < admin2faUntil * 1000;
+}
+
+export async function staffTwoStep(user, body, fetchImpl = fetch) {
+  try {
+    const token = await user.getIdToken();
+    const response = await fetchImpl("/api/admin-2fa", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { code: "NETWORK" } };
+  }
+}
+
 export async function isPlatformAdmin(api, db, uid) {
   if (!uid) return false;
   const snapshot = await api.getDoc(api.doc(db, "platformAdmins", uid));

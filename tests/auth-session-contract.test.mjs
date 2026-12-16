@@ -75,9 +75,12 @@ test("planner sessions are tab-scoped and public invitations stay separate", () 
 
 test("only explicit dashboard action signs out and login preserves restored sessions", () => {
   const leaveSetup = login.match(/async function leaveSetup\([^]*?\n\}/)[0];
+  const leaveStaffStep = login.match(/async function leaveStaffStep\([^]*?\n\}/)[0];
   assert.match(leaveSetup, /await signOut\(services\.auth\)/);
-  assert.doesNotMatch(login.replace(leaveSetup, ""), /\bsignOut\s*\(/);
+  assert.match(leaveStaffStep, /await signOut\(services\.auth\)/);
+  assert.doesNotMatch(login.replace(leaveSetup, "").replace(leaveStaffStep, ""), /\bsignOut\s*\(/);
   assert.equal(login.match(/\bleaveSetup\(/g).length, 3);
+  assert.equal(login.match(/\bleaveStaffStep\(/g).length, 3);
   assert.match(login, /setup\.signOut\.addEventListener\("click", \(\) => leaveSetup\("signedOut"/);
   assert.match(login, /if \(key === "reauth"\) return leaveSetup\("passwordReauth"/);
   assert.match(dashboard, /signOutButton\?\.addEventListener\("click"/);

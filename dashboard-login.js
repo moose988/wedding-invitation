@@ -3,6 +3,8 @@ import {
   errorKeyForCode, FIRST_PASSWORD_COPY,
 } from "./first-password.js?v=20261216-first-password-2";
 import {
+  getIdTokenResult,
+  signInWithCustomToken,
   initFirebase,
   isFirebaseConfigured,
   sendPasswordResetEmail,
@@ -15,11 +17,11 @@ import {
 } from "./firebase-service-scopes.js";
 
 import * as accountApi from "./firebase-config.js";
-import { isPlatformAdmin, redeemCustomerGrants } from "./account-access.js";
+import { isPlatformAdmin, redeemCustomerGrants, staffSessionValid, staffTwoStep } from "./account-access.js";
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
 import { RESET_COPY, cooldownRemainingMs, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
-import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261216-first-password-1";
+import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261216-staff-code-1";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -69,6 +71,18 @@ const setup = {
   message: null,
 };
 
+const staff = {
+  panel: document.getElementById("staffCodePanel"),
+  input: document.getElementById("staffCode"),
+  confirm: document.getElementById("staffConfirm"),
+  resend: document.getElementById("staffResend"),
+  leave: document.getElementById("staffSwitch"),
+  status: document.getElementById("staffStatus"),
+  description: document.getElementById("staffDescription"),
+  heading: document.querySelector(".planner-login__card-heading"),
+  busy: false, to: "", resendAt: 0, timer: 0, error: null,
+};
+
 init();
 
 function init() {
@@ -84,6 +98,7 @@ function init() {
   setup.signOut.addEventListener("click", () => leaveSetup("signedOut", "ok"));
   initFieldChecks();
   initPasswordReset();
+  if (staff.panel) initStaffCode();
   elements.loginForm?.addEventListener("submit", handleLogin);
   renderDynamicCopy();
 
@@ -132,7 +147,7 @@ function init() {
 
 async function handleLogin(event) {
   event.preventDefault();
-  if (elements.loginSubmitButton.disabled) return;
+  if (elements.loginSubmitButton.disabled || staff.busy) return;
   const errors = validateLogin({ email: elements.emailInput.value, password: elements.passwordInput.value });
   setFieldError("email", errors.email);
   setFieldError("password", errors.password);
@@ -184,8 +199,127 @@ async function handleLogin(event) {
 
 async function finishLogin(fresh) {
   services.isAdmin = await isPlatformAdmin(accountApi, services.db, fresh.uid);
+  if (services.isAdmin && !staffSessionValid(await getIdTokenResult(fresh, true))) {
+    if (!staff.panel) return setStatus("staffUnavailable", "error");
+    return requestStaffCode("send");
+  }
+  completeLogin();
+}
+
+function completeLogin() {
+  clearTimeout(staff.timer);
   setStatus(services.isAdmin ? "openingAdmin" : "openingCustomer", "ok");
   redirectAfterLogin();
+}
+
+function initStaffCode() {
+  function enterCode(value) {
+    if (staff.busy) return;
+    staff.input.value = value.replace(/[٠-٩۰-۹]/g, digit => digit.charCodeAt(0) % 16)
+      .replace(/\D/g, "").slice(0, 6);
+    staff.error = null;
+    renderStaff();
+    if (staff.input.value.length === 6) requestStaffCode("verify");
+  }
+  staff.input.addEventListener("input", () => enterCode(staff.input.value));
+  // Strip separators before the browser applies maxlength.
+  staff.input.addEventListener("paste", event => {
+    event.preventDefault();
+    enterCode(event.clipboardData.getData("text"));
+  });
+  staff.input.addEventListener("keydown", event => {
+    if (event.key === "Enter") staff.confirm.click();
+  });
+  staff.confirm.addEventListener("click", () => requestStaffCode("verify"));
+  staff.resend.addEventListener("click", () => requestStaffCode("send"));
+  staff.leave.addEventListener("click", () => leaveStaffStep("signedOut", "ok"));
+}
+
+function renderResend() {
+  clearTimeout(staff.timer);
+  const seconds = Math.max(0, Math.ceil((staff.resendAt - Date.now()) / 1000));
+  const copy = loginCopy(ui.lang, surface());
+  const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  staff.resend.disabled = staff.busy || seconds > 0;
+  staff.resend.textContent = seconds ? copy.staffCountdown.replace("{time}", time) : copy.staffResend;
+  if (seconds) staff.timer = setTimeout(renderResend, 1000);
+}
+
+function renderStaff() {
+  const copy = loginCopy(ui.lang, surface());
+  staff.description.textContent = staff.to ? copy.staffBody.replace("{to}", () => "\u2066" + staff.to + "\u2069") : "";
+  staff.input.readOnly = staff.leave.disabled = staff.busy;
+  staff.confirm.disabled = staff.busy || staff.input.value.length !== 6;
+  staff.confirm.setAttribute("aria-busy", String(staff.busy));
+  staff.confirm.querySelector(".planner-login__spinner").hidden = !staff.busy;
+  staff.confirm.querySelector(".planner-login__submit-arrow").hidden = staff.busy;
+  const error = staff.error;
+  staff.status.textContent = error ? copy[error.key].replace("{n}", error.triesLeft)
+    .replace("{minutes}", Math.max(1, Math.ceil((error.retryAfter || 60) / 60))) : "";
+  renderResend();
+}
+
+async function leaveStaffStep(key, tone) {
+  clearTimeout(staff.timer);
+  staff.busy = false;
+  staff.to = "";
+  staff.resendAt = 0;
+  staff.error = null;
+  staff.input.value = "";
+  staff.panel.hidden = true;
+  staff.heading.hidden = elements.loginForm.hidden = elements.authStatus.hidden = false;
+  elements.passwordInput.value = "";
+  try {
+    await signOut(services.auth);
+  } catch (error) {
+    setStatus("staffNetwork", "error");
+    elements.emailInput.focus();
+    return;
+  }
+  setStatus(key, tone);
+  elements.emailInput.focus();
+}
+
+async function requestStaffCode(action) {
+  if (staff.busy) return;
+  staff.busy = true;
+  staff.error = null;
+  if (!staff.panel.hidden) renderStaff();
+  const body = action === "verify" ? { action, code: staff.input.value } : { action };
+  const { auth } = services;
+  const { ok, data } = await staffTwoStep(auth.currentUser, body);
+  if (ok && data?.customToken) {
+    try {
+      await signInWithCustomToken(auth, data.customToken);
+      if (staffSessionValid(await getIdTokenResult(auth.currentUser, true))) return completeLogin();
+    } catch (error) {
+      if (error.code === "auth/network-request-failed") staff.error = { key: "staffNetwork" };
+    }
+    staff.error ||= { key: "staffUnavailable" };
+  } else if (data?.code === "REAUTH_REQUIRED") {
+    return leaveStaffStep("passwordReauth", "info");
+  } else if (ok && data?.sent) {
+    staff.to = data.to;
+    const deadline = Number(data.resendAt) || Date.parse(data.resendAt);
+    staff.resendAt = deadline < 1e12 ? deadline * 1000 : deadline || Date.now() + 60000;
+  } else {
+    const keys = {
+      CODE_WRONG: "staffWrong", CODE_EXPIRED: "staffExpired", RATE_LIMITED: "staffLimited",
+      LOCKED: "staffLocked", MAIL_FAILED: "staffMail", NOT_CONFIGURED: "staffUnavailable",
+      NETWORK: "staffNetwork",
+    };
+    staff.error = { ...data, key: keys[data?.code] || "unexpected" };
+    if (data?.retryAfter) staff.resendAt = Math.max(staff.resendAt, Date.now() + data.retryAfter * 1000);
+  }
+  staff.busy = false;
+  elements.passwordInput.value = "";
+  setStatus(null);
+  staff.heading.hidden = elements.loginForm.hidden = elements.authStatus.hidden = true;
+  document.getElementById("resetPanel").hidden = true;
+  staff.panel.hidden = false;
+  if (action === "send" || data?.code === "CODE_WRONG" || data?.code === "CODE_EXPIRED") staff.input.value = "";
+  renderStaff();
+  (staff.error ? staff.status : staff.input).focus();
 }
 
 function openPasswordSetup(user) {
@@ -358,6 +492,7 @@ function toggleLanguage() {
 
 function renderDynamicCopy() {
   renderSetup();
+  if (staff.panel && !staff.panel.hidden) renderStaff();
   const copy = loginCopy(ui.lang, surface());
   const visible = elements.passwordInput.type === "text";
   elements.passwordToggle?.setAttribute("aria-label", visible ? copy.hidePassword : copy.showPassword);

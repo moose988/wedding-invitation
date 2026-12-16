@@ -1414,3 +1414,9 @@ html[dir="rtl"] .planner-login__submit-arrow {
 @keyframes first-password-up { from { transform:translateY(100%); } }
 @keyframes first-password-fade { from { opacity:0; } }
 .first-password__status:empty { display:none; }
+
+.planner-login__card-heading[hidden] { display: none; }
+#staffDescription { overflow-wrap: anywhere; }
+#staffCodePanel :is(input, button) { min-height: 44px; max-width: 100%; }
+#staffCode { text-align: center; letter-spacing: .25em; }
+#staffResend:disabled { color: var(--login-muted); cursor: default; text-decoration: none; }

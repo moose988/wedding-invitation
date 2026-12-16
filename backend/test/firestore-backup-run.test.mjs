@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify, createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { sanitizeDocument, COPY } from '../src/firestore-backup/schema.mjs';
-import { accessToken, BudgetError, createBudget, decodeValue, readGroup } from '../src/firestore-backup/reader.mjs';
+import { countGroup, accessToken, BudgetError, createBudget, decodeValue, readGroup } from '../src/firestore-backup/reader.mjs';
 import { runBackup } from '../src/firestore-backup/run.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -89,7 +89,27 @@ test('group cursor, empty page cost, exact cap and project validation', async ()
   assert.equal(queries.length, 2);
 });
 
-function fixture() {
+const groupIds = [...new Set(Object.keys(COPY).map(pattern => pattern.split('/').at(-1)))];
+const aggregate = n => ok([{ result: { aggregateFields: { total: { integerValue: String(n) } } } }]);
+
+test('countGroup counts descendants with a REST aggregation', async () => {
+  let request;
+  const fetch = async (...args) => { request = args; return aggregate(1001); };
+  const options = { fetch, token: 'fake', projectId, collectionId: 'clients' };
+  assert.equal(await countGroup(options), 1001);
+  const [url, init] = request;
+  assert.equal(url, root + prefix + ':runAggregationQuery');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.headers.Authorization, 'Bearer fake');
+  assert.deepEqual(JSON.parse(init.body), { structuredAggregationQuery: {
+    structuredQuery: { from: [{ collectionId: 'clients', allDescendants: true }] },
+    aggregations: [{ alias: 'total', count: {} }],
+  } });
+  await assert.rejects(countGroup({ ...options, fetch: async () => ok([]) }));
+});
+
+function fixture(overrides = {}) {
+  const counted = [];
   const groups = {
     weddings: [doc('weddings/A'), doc('weddings/B')],
     guests: [doc('weddings/A/guests/g', {
@@ -98,21 +118,57 @@ function fixture() {
     quotes: [doc('clients/c/quotes/q', { number: str('123') })],
   };
   const queried = [];
+  const limits = [];
   const puts = [];
   const fetch = async (url, options) => {
     if (url === oauth) return ok({ access_token: 'fake' });
-    const { collectionId } = JSON.parse(options.body).structuredQuery.from[0];
+    if (url.endsWith(':runAggregationQuery')) {
+      const id = JSON.parse(options.body).structuredAggregationQuery.structuredQuery.from[0].collectionId;
+      counted.push(id);
+      return aggregate(overrides[id] ?? groups[id]?.length ?? 0);
+    }
+    const { from: [{ collectionId }], limit } = JSON.parse(options.body).structuredQuery;
     queried.push(collectionId);
-    return ok(groups[collectionId] ?? []);
+    limits.push(limit);
+    const extra = overrides.extraReadDocuments?.[collectionId] ?? [];
+    return ok([...(groups[collectionId] ?? []), ...extra].slice(0, limit));
   };
   const storage = { async put(key, body, sha256) { puts.push({ key, body, sha256 }); } };
-  return { queried, puts, options: { fetch, serviceAccount, projectId, storage, now, readCap: 100 } };
+  return { counted, queried, limits, puts, options: { fetch, serviceAccount, projectId, storage, now, readCap: 100 } };
 }
 
-test('budget exhaustion prevents publication', async () => {
-  const { options, puts } = fixture();
-  await assert.rejects(runBackup({ ...options, readCap: 3 }), BudgetError);
-  assert.equal(puts.length, 0);
+test('preflight charges empty groups and rounds up each thousand before any reads or puts', async () => {
+  const estimate = 1006 + groupIds.length;
+  const cost = groupIds.length + 1;
+  for (const cap of [3, estimate + cost - 1, estimate + cost]) {
+    const { options, counted, queried, puts } = fixture({ clients: 1001 });
+    const result = await runBackup({ ...options, readCap: cap });
+    assert.deepEqual(counted, groupIds);
+    if (cap < estimate + cost) {
+      assert.deepEqual(result, { ok: false, reason: 'OVER_BUDGET', estimate, cap });
+      assert.deepEqual(queried, []);
+      assert.deepEqual(puts, []);
+    } else {
+      assert.equal(result.reads, cost + groupIds.length + 2);
+    }
+  }
+});
+
+test('budget exhaustion after preflight prevents publication', async () => {
+  // Preflight charges one read per group and estimates one per group plus two guests and one quote.
+  const remaining = groupIds.length + 3;
+  const { options, counted, queried, limits, puts } = fixture({
+    weddings: 0,
+    extraReadDocuments: {
+      weddings: Array.from({ length: remaining - 1 }, (_, i) => doc('weddings/extra-' + i)),
+    },
+  });
+  await assert.rejects(runBackup({ ...options, readCap: groupIds.length + remaining }), error =>
+    error instanceof BudgetError && error.message === 'Read budget failed');
+  assert.deepEqual(counted, groupIds);
+  assert.deepEqual(queried, ['weddings']);
+  assert.deepEqual(limits, [remaining]);
+  assert.deepEqual(puts, []);
 });
 
 test('dry run counts each group once including empty queries', async () => {
@@ -121,7 +177,7 @@ test('dry run counts each group once including empty queries', async () => {
   const groups = new Set(Object.keys(COPY).map(pattern => pattern.split('/').at(-1)));
   assert.deepEqual(new Set(queried), groups);
   assert.equal(queried.length, groups.size);
-  assert.equal(result.reads, groups.size + 2);
+  assert.equal(result.reads, 2 * groups.size + 2);
   assert.equal(result.events, 2);
   assert.equal(result.counts['weddings/*/guests'], 1);
   assert.deepEqual(result.dropped['weddings/*/guests'], { token: 1, inviteLink: 1 });
@@ -150,7 +206,12 @@ test('only sanitized records reach isolated files and manifest is last', async (
   assert.ok(files[0].key.endsWith('/quotes.json.gz'));
   assert.match(files[1].key, /\/events\/A\//);
   assert.match(files[2].key, /\/events\/B\//);
-  assert.deepEqual(JSON.parse(manifest.body).files, files);
+  const metadata = JSON.parse(manifest.body);
+  assert.deepEqual(metadata.files, files);
+  assert.deepEqual(metadata.groupCounts, {
+    ...Object.fromEntries(groupIds.map(id => [id, 0])), weddings: 2, guests: 2, quotes: 1,
+  });
+  assert.equal(metadata.estimate, groupIds.length + 5);
 });
 
 test('failed file write stops publication and hides data', async () => {
@@ -203,7 +264,7 @@ test('nonfinite doubles survive backup encoding as exact scalar markers', async 
   const { options, puts } = fixture();
   const fetch = options.fetch;
   options.fetch = async (url, request) => {
-    if (url !== oauth && JSON.parse(request.body).structuredQuery.from[0].collectionId === 'quotes') {
+    if (url.endsWith(':runQuery') && JSON.parse(request.body).structuredQuery.from[0].collectionId === 'quotes') {
       return ok([doc('clients/c/quotes/q', {
         number: { doubleValue: 'NaN' }, terms: { doubleValue: 'Infinity' }, notes: { doubleValue: '-Infinity' },
       })]);

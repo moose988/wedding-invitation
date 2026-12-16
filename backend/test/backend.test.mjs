@@ -1267,7 +1267,7 @@ test('alarms and access logs exist, and every alarm notifies the required topic'
   const doc = template('template.yaml'), t = doc.Resources;
   assert.equal(doc.Parameters.AlarmTopicArn.Default, undefined, 'required'); assert.ok(doc.Parameters.AlarmTopicArn.AllowedPattern);
   const alarms = Object.entries(t).filter(([, r]) => r.Type === 'AWS::CloudWatch::Alarm');
-  assert.deepEqual(alarms.map(([n]) => n).sort(), ['AlbumLockMailFailedAlarm', 'Api429Alarm', 'Api5xxAlarm', 'ApiFunctionThrottleAlarm', 'BackupDlqAlarm', 'PhotoPurgeVolumeAlarm']);
+  assert.deepEqual(alarms.map(([n]) => n).sort(), ['AlbumLockMailFailedAlarm', 'Api429Alarm', 'Api5xxAlarm', 'ApiFunctionThrottleAlarm', 'BackupDlqAlarm', 'FirestoreBackupErrorsAlarm', 'PhotoPurgeVolumeAlarm']);
   for (const [name, alarm] of alarms) assert.ok(JSON.stringify(alarm.Properties.AlarmActions).includes('AlarmTopicArn'), name);
   const format = t.Api.Properties.AccessLogSettings.Format;
   assert.ok(format.includes('$context.status') && format.includes('$context.requestId'));
@@ -1512,4 +1512,40 @@ test('a worker encoding during expiry cannot put a late backup or recreate count
   assert.equal(h.files.backups.size, 0);
   assert.equal(counterTotals(h.dynamo, id).backupBytes, 0);
   assert.equal(await h.store.getDeleted(id, p.deletedId), undefined);
+});
+
+test('Firestore backup is opt-in, unscheduled and private', () => {
+  const { Parameters, Conditions, Resources: r } = template('template.yaml');
+  assert.equal(Parameters.EnableFirestoreBackup.Default, 'false');
+  assert.deepEqual(Conditions.FirestoreBackupEnabled, { 'Fn::Equals': ['EnableFirestoreBackup', 'true'] });
+  for (const suffix of ['Secret', 'Bucket', 'BucketPolicy', 'Function', 'ErrorsAlarm']) {
+    assert.equal(r['FirestoreBackup' + suffix].Condition, 'FirestoreBackupEnabled');
+  }
+  for (const resource of Object.values(r)) assert.ok(!Object.hasOwn(resource.Properties ?? {}, 'SecretString'));
+  const fn = r.FirestoreBackupFunction.Properties;
+  assert.deepEqual(fn.Events.BeforeQuotaReset, {
+    Type: 'ScheduleV2',
+    Properties: {
+      ScheduleExpression: 'cron(40 23 * * ? *)',
+      ScheduleExpressionTimezone: 'America/Los_Angeles',
+      State: 'DISABLED',
+      RetryPolicy: { MaximumRetryAttempts: 0 },
+    },
+  });
+  assert.equal(fn.EventInvokeConfig.MaximumRetryAttempts, 0);
+  const bucket = r.FirestoreBackupBucket.Properties;
+  assert.deepEqual(bucket.PublicAccessBlockConfiguration, {
+    BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true,
+  });
+  assert.equal(bucket.VersioningConfiguration, undefined);
+  assert.equal(bucket.BucketEncryption.ServerSideEncryptionConfiguration[0].ServerSideEncryptionByDefault.SSEAlgorithm, 'AES256');
+  assert.deepEqual(bucket.LifecycleConfiguration.Rules, [{
+    Status: 'Enabled',
+    ExpirationInDays: 3,
+    AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+  }]);
+  const alarm = r.FirestoreBackupErrorsAlarm.Properties;
+  assert.equal(alarm.MetricName, 'Errors');
+  assert.equal(alarm.Period, 86400);
+  assert.equal(alarm.Threshold, 1);
 });

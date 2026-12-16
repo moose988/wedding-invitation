@@ -49,6 +49,15 @@ Parameters:
     Default: 'QD Events <no-reply@qdsystems.ae>'
     Description: From address of reset and alert mail. Must be on the verified domain identity below.
   MailDomain: { Type: String, Default: qdsystems.ae, Description: The verified SES domain identity the function may send from. }
+  EnableFirestoreBackup:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  BackupReadCap: { Type: Number, Default: 5000, MinValue: 100, MaxValue: 20000 }
+  BackupFirebaseProjectId: { Type: String, Default: '' }
+Conditions:
+  FirestoreBackupEnabled:
+    Fn::Equals: [!Ref EnableFirestoreBackup, 'true']
 Resources:
   # RetainExceptOnCreate: if the very first deploy fails, rollback removes these (they hold no data yet) so a redeploy is
   # not blocked by leftovers. Once created they are retained like Retain. Deletion protection on the table is switched on
@@ -491,6 +500,82 @@ Resources:
                 - !Sub 'arn:aws:s3:::${BackupBucketName}/buckets/*'
       Events:
         Schedule: { Type: Schedule, Properties: { Schedule: 'rate(5 minutes)' } }
+  FirestoreBackupSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: FirestoreBackupEnabled
+    Properties:
+      Description: Manually populate with the read-only Firestore service account JSON before enabling the schedule.
+  FirestoreBackupBucket:
+    Type: AWS::S3::Bucket
+    Condition: FirestoreBackupEnabled
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+      LifecycleConfiguration:
+        Rules:
+          - Status: Enabled
+            ExpirationInDays: 3
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+  FirestoreBackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: FirestoreBackupEnabled
+    Properties:
+      Bucket: !Ref FirestoreBackupBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt FirestoreBackupBucket.Arn, !Sub '${FirestoreBackupBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+  FirestoreBackupFunction:
+    Type: AWS::Serverless::Function
+    Condition: FirestoreBackupEnabled
+    Properties:
+      CodeUri: .
+      Runtime: nodejs22.x
+      Handler: src/firestore-backup/handler.handler
+      Timeout: 900
+      MemorySize: 512
+      # A failed async invocation must not automatically repeat the reads.
+      EventInvokeConfig: { MaximumRetryAttempts: 0 }
+      Environment:
+        Variables:
+          BACKUP_BUCKET: !Ref FirestoreBackupBucket
+          FIREBASE_PROJECT_ID: !Ref BackupFirebaseProjectId
+          BACKUP_SECRET_ARN: !Ref FirestoreBackupSecret
+          BACKUP_READ_CAP: !Ref BackupReadCap
+      Policies:
+        - Statement:
+            - { Effect: Allow, Action: [secretsmanager:GetSecretValue], Resource: !Ref FirestoreBackupSecret }
+            - { Effect: Allow, Action: [s3:PutObject], Resource: !Sub '${FirestoreBackupBucket.Arn}/firestore/*' }
+      Events:
+        BeforeQuotaReset:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: 'cron(40 23 * * ? *)'
+            ScheduleExpressionTimezone: 'America/Los_Angeles'
+            State: 'DISABLED'
+            RetryPolicy: { MaximumRetryAttempts: 0 }
+  FirestoreBackupErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: FirestoreBackupEnabled
+    Properties:
+      AlarmDescription: Firestore backup failed or exceeded its read budget.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref FirestoreBackupFunction }]
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopicArn]
 Outputs:
   ApiUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com' }
   PhotoBucketName: { Value: !Sub 'pbs-${Stage}-${AWS::AccountId}-${AWS::Region}' }

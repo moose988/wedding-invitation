@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { COPY, patternFor, sanitizeDocument } from './schema.mjs';
 import { buildManifest, encodeEventRecords, encodeRecords, objectKey } from './archive.mjs';
-import { accessToken, BudgetError, createBudget, readGroup } from './reader.mjs';
+import { accessToken, BudgetError, createBudget, countGroup, readGroup } from './reader.mjs';
 
 const groups = new Set(Object.keys(COPY).map(pattern => pattern.split('/').at(-1)));
 
@@ -13,6 +13,20 @@ export async function runBackup({
     const run = { date: startedAt.slice(0, 10), runId };
     const budget = createBudget(readCap);
     const token = await accessToken({ fetch, serviceAccount, now });
+    const groupCounts = {};
+    let estimate = groups.size;
+    let preflightReads = 0;
+    for (const collectionId of groups) {
+      const count = await countGroup({ fetch, token, projectId, collectionId });
+      groupCounts[collectionId] = count;
+      estimate += count;
+      preflightReads += Math.max(1, Math.ceil(count / 1000));
+    }
+    if (estimate > budget.cap - preflightReads) {
+      return { ok: false, reason: 'OVER_BUDGET', estimate, cap: budget.cap };
+    }
+    budget.use(preflightReads);
+
     const events = new Map();
     const business = new Map();
     const counts = {};
@@ -55,9 +69,9 @@ export async function runBackup({
     const manifest = buildManifest({
       runId, startedAt, finishedAt: new Date(now()).toISOString(), files, reads, readCap,
     });
-    const body = Buffer.from(JSON.stringify(manifest));
+    const body = Buffer.from(JSON.stringify({ ...manifest, groupCounts, estimate }));
     await storage.put(objectKey('runs', run), body, createHash('sha256').update(body).digest('hex'));
-    return { runId, reads, files: files.length, dropped };
+    return { runId, reads, files: files.length, dropped, groupCounts, estimate };
   } catch (error) {
     if (error instanceof BudgetError) throw new BudgetError('Read budget failed');
     throw new Error('Backup failed');

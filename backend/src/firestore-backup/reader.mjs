@@ -70,12 +70,48 @@ export function decodeValue(v) {
   throw new Error('Unknown Firestore type');
 }
 
-export async function* readGroup({ fetch, token, projectId, collectionId, budget, pageSize = 300 }) {
+function documentRoot(projectId) {
   if (typeof projectId !== 'string' || !/^[a-z0-9-]{6,30}$/.test(projectId)) {
     throw new Error('Invalid project ID');
   }
+  return 'projects/' + projectId + '/databases/(default)/documents';
+}
+
+async function query(fetch, token, root, method, body) {
+  let response, rows;
+  try {
+    response = await fetch('https://firestore.googleapis.com/v1/' + root + ':' + method, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) rows = await response.json();
+  } catch {
+    throw new Error('Query failed');
+  }
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  if (!Array.isArray(rows) || rows.some(row => row.error)) throw new Error('Query failed');
+  return rows;
+}
+
+export async function countGroup({ fetch, token, projectId, collectionId }) {
+  const rows = await query(fetch, token, documentRoot(projectId), 'runAggregationQuery', {
+    structuredAggregationQuery: {
+      structuredQuery: { from: [{ collectionId, allDescendants: true }] },
+      aggregations: [{ alias: 'total', count: {} }],
+    },
+  });
+  const results = rows.filter(row => row.result);
+  const value = results[0]?.result.aggregateFields?.total?.integerValue;
+  if (results.length !== 1 || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error('Invalid aggregation result');
+  }
+  return Number(value);
+}
+
+export async function* readGroup({ fetch, token, projectId, collectionId, budget, pageSize = 300 }) {
+  const root = documentRoot(projectId);
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new Error('Invalid page size');
-  const root = 'projects/' + projectId + '/databases/(default)/documents';
   const structuredQuery = {
     from: [{ collectionId, allDescendants: true }],
     orderBy: [{ field: { fieldPath: '__name__' } }],
@@ -84,19 +120,7 @@ export async function* readGroup({ fetch, token, projectId, collectionId, budget
     const remaining = budget.cap - budget.used;
     if (remaining < 1) throw new BudgetError('Read cap exceeded');
     structuredQuery.limit = Math.min(pageSize, remaining);
-    let response, rows;
-    try {
-      response = await fetch('https://firestore.googleapis.com/v1/' + root + ':runQuery', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ structuredQuery }),
-      });
-      if (response.ok) rows = await response.json();
-    } catch {
-      throw new Error('Query failed');
-    }
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    if (rows.some(row => row.error)) throw new Error('Query failed');
+    const rows = await query(fetch, token, root, 'runQuery', { structuredQuery });
     const docs = rows.map(row => row.document).filter(Boolean);
     budget.use(Math.max(1, docs.length));
     for (const { name, fields } of docs) {

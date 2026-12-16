@@ -20,13 +20,16 @@ class Refusal extends Error {}
 
 function optionsFor(args, env) {
   const { values: options, tokens } = parseArgs({ args, tokens: true, options: {
-    dir: { type: 'string' }, event: { type: 'string' }, business: { type: 'boolean' },
+    dir: { type: 'string' }, event: { type: 'string' }, business: { type: 'boolean' }, 'lost-events': { type: 'boolean' },
     project: { type: 'string' }, apply: { type: 'boolean' }, overwrite: { type: 'boolean' },
   } });
   if (new Set(tokens.map(t => t.name)).size !== tokens.length) throw new Refusal('Repeated option.');
   if (!options.dir?.trim()) throw new Refusal('Provide --dir.');
-  if ((options.event !== undefined) === Boolean(options.business)) throw new Refusal('Choose either --event ID or --business.');
-  if (!options.business) safeDocumentId(options.event);
+  const lost = options['lost-events'];
+  if ([options.event !== undefined, options.business, lost].filter(Boolean).length !== 1)
+    throw new Refusal('Choose one of --event ID, --business or --lost-events.');
+  if (lost && options.overwrite) throw new Refusal('--overwrite is refused with --lost-events.');
+  if (options.event !== undefined) safeDocumentId(options.event);
   const host = env.FIRESTORE_EMULATOR_HOST;
   options.emulator = Boolean(host);
   options.project = options.project?.trim();
@@ -87,7 +90,7 @@ function parseRecord(line, key) {
   }
 }
 
-async function loadCopy({ dir, event }, list, read) {
+async function loadCopy({ dir, event, 'lost-events': lost }, list, read) {
   const files = new Set(await list(dir));
   const manifests = [...files].filter(key => /^(?:v\d+\/)?runs\/[^/]+\/[^/]+(?:\/manifest)?\.json$/.test(key));
   if (manifests.length !== 1) throw new Refusal('Expected exactly one manifest, found ' + manifests.length);
@@ -116,7 +119,7 @@ async function loadCopy({ dir, event }, list, read) {
       const record = parseRecord(line, key);
       if (seen.has(record.path)) throw new Refusal('Duplicate path ' + record.path);
       seen.add(record.path);
-      if (record.event === event) records.push(record);
+      if (lost ? record.event !== undefined : record.event === event) records.push(record);
     }
   }
   return records;
@@ -155,7 +158,67 @@ function checkEvent(snapshot, source, allowMissing, warn) {
   }
 }
 
+const REMINDER = 'Reminder: public pages, invitation links and staff access are not restored by this tool and must be rebuilt in the app.';
+
+function skipReason(root, tombstone) {
+  if (root.exists) return 'exists';
+  if (tombstone.exists) return 'deleted on purpose';
+}
+
+async function restoreLostEvents(db, options, records, log, confirm) {
+  const groups = new Map();
+  for (const row of records) {
+    if (!groups.has(row.event)) groups.set(row.event, { children: [] });
+    const group = groups.get(row.event);
+    if (row.path === 'weddings/' + row.event) group.root = row;
+    else group.children.push(row);
+  }
+
+  log(`Dry run for ${options.emulator ? 'emulator' : 'production'} ${options.project} / lost events`);
+  const pending = [];
+  let skipped = 0, writes = 0;
+  for (const [id, { root, children }] of groups) {
+    if (!root) continue;
+    const guard = db.doc(root.path);
+    const tombstone = db.doc('deletedEvents/' + id);
+    const reason = root.data.deleting === true ? 'was being deleted'
+      : skipReason(...await db.getAll(guard, tombstone));
+    log(`${id} ${reason ? 'skip: ' + reason : 'restore'} records=${children.length + 1}`);
+    if (reason) {
+      skipped++;
+      continue;
+    }
+    // Publish the root last so even the final batch requires a missing root.
+    const rows = [...children, root];
+    pending.push({ id, guard, tombstone, rows });
+    writes += rows.length;
+  }
+  log(`Events restore=${pending.length} skip=${skipped} Planned writes=${writes}`);
+  if (!options.apply) return;
+  if (!options.emulator && await confirm('lost events') !== 'lost events')
+    throw new Refusal('Production confirmation did not match.');
+
+  let committed = 0;
+  try {
+    for (const { id, guard, tombstone, rows } of pending) {
+      for (let i = 0; i < rows.length; i += LIMIT) {
+        const batch = rows.slice(i, i + LIMIT);
+        await db.runTransaction(async tx => {
+          const reason = skipReason(await tx.get(guard), await tx.get(tombstone));
+          if (reason) throw new Refusal(`${id} batch refused: ${reason}. Earlier batches may have committed.`);
+          for (const row of batch) tx.create(db.doc(row.path), row.data);
+        });
+        committed += batch.length;
+        log(`${id} Committed writes=${committed}`);
+      }
+    }
+  } finally {
+    if (committed) log(REMINDER);
+  }
+}
+
 async function execute(db, options, records, log, confirm) {
+  if (options['lost-events']) return restoreLostEvents(db, options, records, log, confirm);
   const { event, project, emulator, apply, overwrite } = options;
   const path = 'weddings/' + event;
   const source = event && records.find(row => row.path === path)?.data;
@@ -201,7 +264,7 @@ async function execute(db, options, records, log, confirm) {
     });
     log('Committed writes=' + (i + batch.length));
   }
-  if (event) log('Reminder: public pages, invitation links and staff access are not restored by this tool and must be rebuilt in the app.');
+  if (event) log(REMINDER);
 }
 
 export async function restore(args, {
@@ -209,7 +272,8 @@ export async function restore(args, {
   log = console.log, confirm = ask,
 } = {}) {
   if (args.length === 1 && args[0] === '--help') {
-    log(`Usage: node scripts/restore-firestore-copy.mjs --dir COPY (--event ID | --business) [--project ID] [--apply] [--overwrite]
+    log(`Usage: node scripts/restore-firestore-copy.mjs --dir COPY (--event ID | --business | --lost-events) [--project ID] [--apply] [--overwrite]
+--lost-events skips existing, intentionally deleted and deleting events. No --overwrite. Confirm production with "lost events".
 Production requires --apply --project ID and typed confirmation. Only missing documents are created.
 Set FIRESTORE_EMULATOR_HOST to a loopback address for an emulator dry run. Add --apply to write.
 --overwrite is emulator-only. It merges differing documents and replaces whole arrays with sanitized copies.

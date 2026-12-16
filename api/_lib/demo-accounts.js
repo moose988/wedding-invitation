@@ -155,6 +155,10 @@ async function deleteExpiredDemoEvent(db, ref, nowMs, bucketClient = null) {
   if (!snapshot.exists || !isExpiredDemo(snapshot.data(), nowMs)) return false;
   const eventId = ref.id;
   const event = snapshot.data();
+  const tombstone = db.doc(`deletedEvents/${eventId}`);
+  if (!(await tombstone.get()).exists) {
+    await tombstone.create({ eventId, deletedAt: new Date() });
+  }
   // A demo with a custom song has files in the photo bucket service. Remove them first; if that cannot be done
   // (service unset or failing), leave the demo for the next run rather than orphan the files. Access is already
   // closed by the rules at expiry, so waiting is safe.

@@ -798,9 +798,14 @@ async function deleteWedding(event) {
     const membersSnapshot = await getDocs(collection(state.services.db, "weddings", weddingId, "dashboardUsers"));
     const memberIds = new Set([state.user.uid, eventSnapshot.data().ownerUserId, eventSnapshot.data().demoAccountUid, ...membersSnapshot.docs.map((item) => item.id)].filter(Boolean));
 
+    // Record intent before removing even bucket files. Preserve the original time on retries.
+    const tombstone = doc(state.services.db, "deletedEvents", weddingId);
+    if (!(await getDoc(tombstone)).exists()) {
+      await setDoc(tombstone, { eventId: weddingId, deletedAt: serverTimestamp() });
+    }
     // The event's stored song files live on the bucket service. Remove them now; a failure never blocks the Firestore cleanup, but it is reported at the end.
     const storedFiles = await import("./music-api.js").then(({ removeEventFiles }) => removeEventFiles(state.user, weddingId)).then(() => null, (error) => error);
-    // This first write makes every invitation and sender capability unusable
+    // This write makes every invitation and sender capability unusable
     // before any subcollection cleanup begins. The owner can resume if a batch
     // later fails or the browser closes.
     if (eventSnapshot.data().deleting !== true) {
@@ -849,7 +854,7 @@ async function deleteWedding(event) {
     if (storedFiles) showToast(storedFiles.message, "error");
   } catch (error) {
     console.error("Event cleanup stopped; the owner can retry to resume it.", error);
-    el.deleteError.textContent = `${error?.message || "Event cleanup could not finish."} The event has been marked unavailable and you can retry this cleanup.`;
+    el.deleteError.textContent = `${error?.message || "Event cleanup could not finish."} You can retry this cleanup.`;
   } finally {
     submit.disabled = false;
   }

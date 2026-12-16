@@ -250,3 +250,75 @@ test('business includes nested groups and compares decoded values', async () => 
   assert.deepEqual(f.batches.flat().map(([path]) => path), ['clients/a', 'clients/b/notes/n', 'users/u/weddingAccess/w']);
   assert.doesNotMatch(f.logs.join(' '), /PRIVATE/);
 });
+
+const lost = ['--lost-events'];
+test('lost events dry run and apply leave existing events and business data untouched', async () => {
+  const f = fixture();
+  f.docs.set('weddings/other', { eventTitle: 'LIVE' });
+  await f.execute(lost);
+  assert.equal(f.batches.length, 0);
+  assert.match(f.logs.join(' '), /other skip: exists.*w restore records=2.*restore=1 skip=1 Planned writes=2/);
+  await f.execute([...lost, '--apply']);
+  assert.deepEqual(f.batches.flat(), [
+    ['weddings/w/guests/g', { fullName: 'PRIVATE' }, 'create'],
+    [root.path, restoreValue(root.data), 'create'],
+  ]);
+  assert.deepEqual(f.docs.get('weddings/other'), { eventTitle: 'LIVE' });
+  await f.execute([...lost, '--apply']);
+  assert.equal(f.batches.length, 1);
+  assert.match(f.logs.join(' '), /public pages.*invitation links.*staff access/);
+  assert.doesNotMatch(f.logs.join(' '), /PRIVATE|LIVE|owner|fullName|eventTitle/);
+});
+
+test('lost events exclude intentional deletions regardless of age and deleting copy roots', async () => {
+  const f = fixture(clients, {}, record(root.path, { ...root.data, deleting: true }));
+  f.docs.set('deletedEvents/other', { eventId: 'other', deletedAt: Timestamp.fromMillis(0) });
+  await f.execute([...lost, '--apply']);
+  assert.match(f.logs.join(' '), /other skip: deleted on purpose.*w skip: was being deleted.*Planned writes=0/);
+  assert.equal(f.batches.length, 0);
+});
+
+for (const path of [root.path, 'deletedEvents/w']) test('lost events recheck ' + path + ' after confirmation', async () => {
+  const f = fixture();
+  f.docs.set('weddings/other', {});
+  await assert.rejects(f.execute([...lost, ...prod], {
+    env: {}, confirm: async scope => {
+      assert.equal(scope, 'lost events');
+      assert.match(f.logs.join(' '), /Planned writes=2/);
+      f.docs.set(path, { eventId: 'w' });
+      return scope;
+    },
+  }), /w batch refused/);
+  assert.equal(f.batches.length, 0);
+  assert.equal(f.docs.has('weddings/w/guests/g'), false);
+});
+
+test('lost events require exclusive create-only scope and exact production confirmation', async () => {
+  const f = fixture();
+  for (const args of [event, ['--business'], ['--overwrite']])
+    await assert.rejects(f.execute([...lost, ...args, '--apply']), /--lost-events/);
+  for (const args of [[], ['--apply'], ['--project', 'live']])
+    await assert.rejects(f.execute([...lost, ...args], { env: {} }), /--apply.*--project/);
+  await assert.rejects(f.execute([...lost, ...prod], { env: {}, confirm: async () => 'lost-events' }), /confirmation/);
+  assert.equal(f.batches.length, 0);
+  await f.execute([...lost, ...prod], { env: {}, confirm: async () => 'lost events' });
+  assert.ok(f.docs.has(root.path));
+});
+
+test('lost events publish the root last across batches and never replace surviving children', async () => {
+  const f = fixture();
+  f.docs.set('weddings/other', {});
+  const entry = f.manifest.files.find(file => file.key.includes('/events/w/'));
+  const children = Array.from({ length: 451 }, (_, i) => record('weddings/w/guests/' + i, { fullName: 'PRIVATE' }));
+  const { body, count, sha256 } = encodeRecords([root, ...children]);
+  Object.assign(entry, { count, sha256 });
+  f.files.set(entry.key, body);
+  f.docs.set(children[1].path, { fullName: 'LIVE' });
+  await assert.rejects(f.execute([...lost, '--apply']), /Already exists/);
+  assert.equal(f.batches.length, 0);
+  assert.deepEqual(f.docs.get(children[1].path), { fullName: 'LIVE' });
+  f.docs.delete(children[1].path);
+  await f.execute([...lost, '--apply']);
+  assert.deepEqual(f.batches.map(batch => batch.length), [450, 2]);
+  assert.equal(f.batches[1].at(-1)[0], root.path);
+});

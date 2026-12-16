@@ -1515,6 +1515,16 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    match /deletedEvents/{eventId} {
+      allow get: if isPlatformAdmin() || (isSignedIn()
+        && get(/databases/$(database)/documents/weddings/$(eventId)).data.ownerUserId == request.auth.uid);
+      allow create: if request.resource.data.keys().hasOnly(['eventId', 'deletedAt'])
+        && request.resource.data.eventId == eventId
+        && request.resource.data.deletedAt == request.time
+        && (isPlatformAdmin() || (isSignedIn()
+          && get(/databases/$(database)/documents/weddings/$(eventId)).data.ownerUserId == request.auth.uid));
+    }
+
     match /weddings/{weddingId} {
       allow get: if isEventOwner(weddingId) || isFullDashboardAccount(weddingId);
       // The wildcard is unset while a collection is listed, so the member check

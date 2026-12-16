@@ -50,6 +50,7 @@ test('the hidden staff panel accepts a six digit one time code', async () => {
   const html = await readFile(new URL('../dashboard-login.html', import.meta.url), 'utf8');
   const panel = html.match(/<section[^>]*id="staffCodePanel"[^>]*hidden[^>]*>[\s\S]*?<\/section>/)?.[0];
   assert.ok(panel);
+  assert.match(panel, /<button[^>]+id="staffBackupToggle"/);
   const input = panel.match(/<input[^>]*id="staffCode"[^>]*>/)?.[0];
   for (const attr of ['type="text"', 'inputmode="numeric"', 'autocomplete="one-time-code"', 'pattern="\\d{6}"', 'maxlength="6"', 'dir="ltr"']) {
     assert.ok(input?.includes(attr), attr);
@@ -59,7 +60,7 @@ test('the hidden staff panel accepts a six digit one time code', async () => {
 test('staff copy is complete in both languages without dashes', () => {
   for (const lang of ['en', 'ar']) {
     const copy = loginCopy(lang, 'admin');
-    for (const suffix of ['Title', 'Body', 'Label', 'Confirm', 'Resend', 'Countdown', 'Switch', 'Wrong', 'Expired', 'Limited', 'Locked', 'Mail', 'Unavailable', 'Network', 'Reauth', 'SessionEnded']) {
+    for (const suffix of ['Title', 'Body', 'Label', 'Confirm', 'Resend', 'Countdown', 'Switch', 'Wrong', 'Expired', 'Limited', 'Locked', 'Mail', 'Unavailable', 'Network', 'Reauth', 'SessionEnded', 'BackupToggle', 'EmailToggle', 'BackupLabel', 'BackupWrong', 'BackupTitle']) {
       const value = copy['staff' + suffix];
       assert.ok(value?.trim(), lang + suffix);
       assert.doesNotMatch(value, /[-–—]/);

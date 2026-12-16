@@ -1,5 +1,5 @@
 import { AdminError, bearerFrom, readBody, requireAdminIdentity } from './_lib/admin-common.js';
-import { hashIp, sendCode, verifyCode, TwoStepError } from './_lib/admin-2fa.js';
+import { hashIp, sendCode, verifyCode, useBackupCode, TwoStepError } from './_lib/admin-2fa.js';
 import { createAdminMailer } from './_lib/admin-mail.js';
 import { endSessions, issueSession, twoStepMode } from './_lib/admin-session.js';
 import { adminServices } from './_lib/firebase-admin-app.js';
@@ -17,12 +17,12 @@ async function processAction(req, { services, env, now, makeMailer }) {
     await endSessions(session);
     return { ok: true };
   }
-  if (action !== 'send' && action !== 'verify') throw new AdminError(400, 'INVALID_ACTION', 'Invalid action.');
+  if (!['send', 'verify', 'backup'].includes(action)) throw new AdminError(400, 'INVALID_ACTION', 'Invalid action.');
   if (!Number.isInteger(decoded.auth_time) || Math.floor(now() / 1000) - decoded.auth_time > 600) {
     throw new AdminError(401, 'REAUTH_REQUIRED', 'Sign in again to continue.');
   }
   if (twoStepMode(env) === 'off') {
-    if (action === 'verify') throw new AdminError(409, 'NOT_REQUIRED', 'A code is not required.');
+    if (action !== 'send') throw new AdminError(409, 'NOT_REQUIRED', 'A code is not required.');
     return issueSession(session);
   }
 
@@ -30,8 +30,9 @@ async function processAction(req, { services, env, now, makeMailer }) {
   if (!secret || secret.length < 32) throw new AdminError(503, 'NOT_CONFIGURED');
   const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket?.remoteAddress || 'unknown';
   const challenge = { db, uid, ipHash: hashIp(secret, ip), secret, now };
-  if (action === 'verify') {
-    await verifyCode({ ...challenge, code });
+  if (action !== 'send') {
+    const verify = action === 'backup' ? useBackupCode : verifyCode;
+    await verify({ ...challenge, code });
     return issueSession(session);
   }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { sendCode, verifyCode, hashCode, hashIp, TwoStepError } from '../api/_lib/admin-2fa.js';
+import { makeBackupCode, normalizeBackupCode, hashBackupCode, useBackupCode, sendCode, verifyCode, hashCode, hashIp, TwoStepError } from '../api/_lib/admin-2fa.js';
 import { signV4, createAdminMailer } from '../api/_lib/admin-mail.js';
 
 function fakeDb() {
@@ -212,4 +212,72 @@ test('SES validates recipients, signs JSON, drains responses and hides errors', 
   assert.deepEqual(JSON.parse(request.body).Destination.ToAddresses, ['a@example.org']);
   assert.equal(request.headers['x-amz-content-sha256'], createHash('sha256').update(request.body).digest('hex'));
   assert.match(request.headers.Authorization, /\/ses\/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date,/);
+});
+
+test('backup alphabet, grouping and normalization', () => {
+  const { code, display } = makeBackupCode({});
+  assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/);
+  assert.equal(display, code.slice(0, 5) + ' ' + code.slice(5));
+  assert.equal(normalizeBackupCode(' ab-cde 23456 '), 'ABCDE23456');
+  for (const value of [null, 123, 'ABCDE2345', 'ABCDE234560', 'ABCDE01IO2']) {
+    assert.equal(normalizeBackupCode(value), null);
+  }
+});
+
+const backupPath = 'adminBackupCodes/a';
+async function backupFixture() {
+  const { db } = fixture(), salt = 'ab'.repeat(16);
+  db.docs.set(backupPath, { salt, hash: await hashBackupCode('ABCDE23456', salt) });
+  return { db, use: (code = 'abcde 23456') => useBackupCode({ db, uid: 'a', ipHash: 'ip', code }) };
+}
+
+test('only one simultaneous backup attempt succeeds and missing codes count as failures', async () => {
+  const { db, use } = await backupFixture();
+  const results = await Promise.allSettled([use(), use()]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find(r => r.reason).reason.code, 'BACKUP_WRONG');
+  assert.equal(db.docs.has(backupPath), false);
+  await rejects(use(), 'BACKUP_WRONG');
+  assert.equal(db.docs.get('adminRate/ip-ip').fails.count, 2);
+});
+
+test('wrong and malformed backups share email limits and lock even the correct code', async () => {
+  const { db, use } = await backupFixture();
+  await rejects(use('ABCDE23457'), 'BACKUP_WRONG');
+  for (let i = 1; i < 10; i++) await rejects(use('bad'), 'BACKUP_WRONG');
+  for (const key of ['acct-a', 'ip-ip']) assert.equal(db.docs.get('adminRate/' + key).fails.count, 10);
+  await rejects(use(), 'LOCKED', 429);
+  db.docs.delete('adminRate/acct-a');
+  db.docs.get('adminRate/ip-ip').fails.count = 30;
+  await rejects(use(), 'RATE_LIMITED', 429);
+  assert.ok(db.docs.has(backupPath));
+});
+
+test('backup operator validates email and refuses unsafe targets before connecting', async () => {
+  const { parseCommandLine, resolveTarget, confirmProduction } = await import('../scripts/issue-staff-backup-code.mjs');
+  for (const args of [[], ['--email', 'bad'], ['--other']]) assert.throws(() => parseCommandLine(args));
+  const options = parseCommandLine(['--email', ' A@example.test ']);
+  assert.equal(options.email, 'a@example.test');
+  const local = { FIRESTORE_EMULATOR_HOST: 'localhost:8080', FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099' };
+  assert.equal(resolveTarget(options, local).emulator, true);
+  for (const overrides of [{}, { apply: true }, { project: 'prod' }]) {
+    assert.throws(() => resolveTarget({ ...options, ...overrides }, {}));
+  }
+  const prod = { ...options, apply: true, project: 'prod' };
+  assert.throws(() => resolveTarget(prod, local));
+  assert.throws(() => resolveTarget(prod, { FIRESTORE_EMULATOR_HOST: 'localhost:8080' }));
+  assert.throws(() => resolveTarget(prod, { ...local, FIRESTORE_EMULATOR_HOST: 'remote:8080' }));
+  assert.equal(resolveTarget(prod, {}).emulator, false);
+  await assert.rejects(confirmProduction(prod, { isTTY: true }, { isTTY: false }), /terminal/);
+  const { PassThrough } = await import('node:stream');
+  function answer(text) {
+    const terminal = () => Object.assign(new PassThrough(), { isTTY: true });
+    const input = terminal();
+    const result = confirmProduction(prod, input, terminal());
+    input.end(text);
+    return result;
+  }
+  await assert.rejects(answer('wrong\n'), /Confirmation/);
+  await assert.rejects(answer(''), /Confirmation/);
+  await answer('prod\n');
 });

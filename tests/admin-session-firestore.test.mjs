@@ -23,7 +23,7 @@ test("staff Firestore sessions", { skip }, async t => {
         role: "customer", canViewDashboard: true, canEditSeating: true, seatingOnly: false,
       });
     }
-    for (const path of ["adminChallenges/staff", "adminRate/staff"]) await setDoc(doc(db, path), { count: 1 });
+    for (const path of ["adminChallenges/staff", "adminRate/staff", "adminBackupCodes/staff"]) await setDoc(doc(db, path), { count: 1 });
   });
 
   const live = adminDb(env, "staff");
@@ -64,9 +64,9 @@ test("staff Firestore sessions", { skip }, async t => {
       await assertFails(setDoc(doc(db, "platformAdmins/staff"), { enabled: true }));
     }
   });
-  await t.test("challenge and rate records are server-only", async () => {
+  await t.test("challenge, backup and rate records are server-only", async () => {
     for (const db of [live, customer, anonymous]) {
-      for (const path of ["adminChallenges/staff", "adminRate/staff"]) {
+      for (const path of ["adminChallenges/staff", "adminRate/staff", "adminBackupCodes/staff"]) {
         await assertFails(getDoc(doc(db, path)));
         await assertFails(setDoc(doc(db, path), { count: 0 }));
       }

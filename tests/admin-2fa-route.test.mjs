@@ -6,7 +6,7 @@ import { requireAdmin, requireAdminIdentity } from '../api/_lib/admin-common.js'
 import { lookupCustomer, manageCustomerAccess } from '../api/_lib/customer-access.js';
 import { createDemo, runCleanupRequest } from '../api/_lib/demo-accounts.js';
 import { manageCustomer, CustomerError } from '../api/_lib/customer-management.js';
-import { hashIp } from '../api/_lib/admin-2fa.js';
+import { hashIp, hashBackupCode } from '../api/_lib/admin-2fa.js';
 
 const required = { status: 401, code: 'TWO_STEP_REQUIRED' };
 function fixture() {
@@ -84,11 +84,11 @@ test('POST, identity, freshness and configuration checks', async () => {
   delete env.ADMIN_SES_ACCESS_KEY_ID;
   await call('send', 503);
   decoded.auth_time -= 601;
-  for (const action of ['send', 'verify']) assert.equal((await call(action, 401)).code, 'REAUTH_REQUIRED');
+  for (const action of ['send', 'backup', 'verify']) assert.equal((await call(action, 401)).code, 'REAUTH_REQUIRED');
   delete decoded.auth_time;
   await call('send', 401);
   docs.clear();
-  for (const action of ['send', 'verify', 'end']) assert.equal((await call(action, 403)).code, 'ADMIN_ONLY');
+  for (const action of ['send', 'backup', 'verify', 'end']) assert.equal((await call(action, 403)).code, 'ADMIN_ONLY');
 });
 
 test('send uses verified token address, masks it and limits by forwarded IP', async () => {
@@ -137,4 +137,20 @@ test('off still requires a session and issues one without mail', async () => {
   await check((await call('send')).customToken);
   assert.deepEqual(mail, []);
   assert.equal((await call('verify', 409)).code, 'NOT_REQUIRED');
+});
+
+test('backup needs the IP secret and required mode but works without SES', async () => {
+  const { env, call, docs, check, mail } = fixture();
+  const salt = 'ab'.repeat(16), code = 'ABCDE23456';
+  docs.set('adminBackupCodes/a', { salt, hash: await hashBackupCode(code, salt) });
+  delete env.ADMIN_SES_ACCESS_KEY_ID;
+  env.ADMIN_2FA_MODE = 'off';
+  assert.equal((await call('backup', 409, code)).code, 'NOT_REQUIRED');
+  env.ADMIN_2FA_MODE = 'required';
+  env.ADMIN_2FA_SECRET = '';
+  assert.equal((await call('backup', 503, code)).code, 'NOT_CONFIGURED');
+  env.ADMIN_2FA_SECRET = 's'.repeat(32);
+  await check((await call('backup', 200, code)).customToken);
+  assert.equal((await call('backup', 400, code)).code, 'BACKUP_WRONG');
+  assert.deepEqual(mail, []);
 });

@@ -1,3 +1,4 @@
+import { promisify } from 'node:util';
 import crypto from 'node:crypto';
 
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -102,6 +103,16 @@ export async function sendCode({ db, uid, email, ipHash, mailer, secret, now = D
   return result;
 }
 
+function countFailure(tx, refs, account, ip, time) {
+  account.fails = windowAt(account.fails, time, HOUR);
+  ip.fails = windowAt(ip.fails, time, HOUR);
+  account.fails.count++;
+  ip.fails.count++;
+  if (account.fails.count >= ACCOUNT_FAILS) account.lockUntil = time + LOCK_MS;
+  tx.set(refs.account, account);
+  tx.set(refs.ip, ip);
+}
+
 export async function verifyCode({ db, uid, ipHash, code, secret, now = Date.now }) {
   // Return failures from the callback so deletions and failed attempts commit.
   const failure = await db.runTransaction(async tx => {
@@ -122,16 +133,56 @@ export async function verifyCode({ db, uid, ipHash, code, secret, now = Date.now
       return;
     }
     challenge.tries++;
-    account.fails = windowAt(account.fails, time, HOUR);
-    ip.fails = windowAt(ip.fails, time, HOUR);
-    account.fails.count++;
-    ip.fails.count++;
-    if (account.fails.count >= ACCOUNT_FAILS) account.lockUntil = time + LOCK_MS;
+    countFailure(tx, refs, account, ip, time);
     if (challenge.tries >= MAX_TRIES) tx.delete(refs.challenge);
     else tx.set(refs.challenge, challenge);
-    tx.set(refs.account, account);
-    tx.set(refs.ip, ip);
     return wrong();
+  });
+  if (failure) throw failure;
+  return { ok: true };
+}
+
+const BACKUP_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const scrypt = promisify(crypto.scrypt);
+
+export function makeBackupCode({ random = crypto.randomInt } = {}) {
+  const code = Array.from({ length: 10 }, () => BACKUP_ALPHABET[random(0, BACKUP_ALPHABET.length)]).join('');
+  return { code, display: code.slice(0, 5) + ' ' + code.slice(5) };
+}
+
+export function normalizeBackupCode(input) {
+  if (typeof input !== 'string') return null;
+  const code = input.toUpperCase().replace(/[ -]/g, '');
+  return code.length === 10 && [...code].every(char => BACKUP_ALPHABET.includes(char)) ? code : null;
+}
+
+export async function hashBackupCode(code, salt) {
+  const key = await scrypt(normalizeBackupCode(code), Buffer.from(salt, 'hex'), 32, { N: 16384, r: 8, p: 1 });
+  return key.toString('hex');
+}
+
+export async function useBackupCode({ db, uid, ipHash, code, now = Date.now }) {
+  const ref = db.doc('adminBackupCodes/' + uid);
+  // Reuse the derivation on transaction retries only for the original salt.
+  let salt, actual;
+  const failure = await db.runTransaction(async tx => {
+    const { refs, account, ip } = await readState(db, tx, uid, ipHash, false);
+    const time = now();
+    checkAccess(account, ip, time);
+    const backup = (await tx.get(ref)).data();
+    if (normalizeBackupCode(code) && backup && /^[0-9a-f]{32}$/i.test(backup.salt) &&
+        /^[0-9a-f]{64}$/i.test(backup.hash)) {
+      if (!actual) {
+        salt = backup.salt;
+        actual = Buffer.from(await hashBackupCode(code, salt), 'hex');
+      }
+      if (salt === backup.salt && crypto.timingSafeEqual(actual, Buffer.from(backup.hash, 'hex'))) {
+        tx.delete(ref);
+        return;
+      }
+    }
+    countFailure(tx, refs, account, ip, time);
+    return new TwoStepError(400, 'BACKUP_WRONG', 'Incorrect backup code.');
   });
   if (failure) throw failure;
   return { ok: true };

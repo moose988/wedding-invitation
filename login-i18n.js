@@ -9,6 +9,11 @@ export const LOGIN_COPY = {
     common: {
       staffTitle: "Check your email",
       staffBody: "We sent a 6 digit code to {to}. It works for 5 minutes.",
+      staffBackupTitle: "Enter your backup code",
+      staffBackupLabel: "Backup code",
+      staffBackupToggle: "Use a backup code",
+      staffEmailToggle: "Use the email code instead",
+      staffBackupWrong: "That backup code is not right, or it was already used.",
       staffLabel: "Sign in code",
       staffConfirm: "Confirm",
       staffResend: "Send a new code",
@@ -93,6 +98,11 @@ export const LOGIN_COPY = {
     common: {
       staffTitle: "تحقق من بريدك الإلكتروني",
       staffBody: "أرسلنا رمزًا من 6 أرقام إلى {to}. الرمز صالح لمدة 5 دقائق.",
+      staffBackupTitle: "أدخل الرمز الاحتياطي",
+      staffBackupLabel: "الرمز الاحتياطي",
+      staffBackupToggle: "استخدام رمز احتياطي",
+      staffEmailToggle: "استخدام رمز البريد الإلكتروني بدلًا من ذلك",
+      staffBackupWrong: "الرمز الاحتياطي غير صحيح أو سبق استخدامه.",
       staffLabel: "رمز تسجيل الدخول",
       staffConfirm: "تأكيد",
       staffResend: "إرسال رمز جديد",

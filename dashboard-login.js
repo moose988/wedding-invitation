@@ -21,7 +21,7 @@ import { isPlatformAdmin, redeemCustomerGrants, staffSessionValid, staffTwoStep 
 import { photoBucketReturn, soleBucketTarget } from "./photo-bucket/return-link.js";
 import { passwordRecoveryUrl } from "./login-recovery.js?v=2";
 import { RESET_COPY, cooldownRemainingMs, requestPasswordReset } from "./password-reset.js?v=20261214-forgot-password-2";
-import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261216-staff-code-1";
+import { LANG_KEY, applyStaticCopy, initialLanguage, loginCopy, signInErrorKey, validateLogin } from "./login-i18n.js?v=20261216-staff-code-2";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -73,6 +73,9 @@ const setup = {
 
 const staff = {
   panel: document.getElementById("staffCodePanel"),
+  title: document.getElementById("staffTitle"),
+  toggle: document.getElementById("staffBackupToggle"),
+  backup: false,
   input: document.getElementById("staffCode"),
   confirm: document.getElementById("staffConfirm"),
   resend: document.getElementById("staffResend"),
@@ -216,28 +219,49 @@ function completeLogin() {
 function initStaffCode() {
   function enterCode(value) {
     if (staff.busy) return;
-    staff.input.value = value.replace(/[٠-٩۰-۹]/g, digit => digit.charCodeAt(0) % 16)
+    staff.input.value = staff.backup ? value : value.replace(/[٠-٩۰-۹]/g, digit => digit.charCodeAt(0) % 16)
       .replace(/\D/g, "").slice(0, 6);
     staff.error = null;
     renderStaff();
-    if (staff.input.value.length === 6) requestStaffCode("verify");
+    if (!staff.backup && staff.input.value.length === 6) requestStaffCode("verify");
   }
   staff.input.addEventListener("input", () => enterCode(staff.input.value));
   // Strip separators before the browser applies maxlength.
   staff.input.addEventListener("paste", event => {
     event.preventDefault();
-    enterCode(event.clipboardData.getData("text"));
+    const text = event.clipboardData.getData("text");
+    enterCode(staff.backup ? text.trim().replace(/[ -]/g, "").slice(0, 11) : text);
   });
   staff.input.addEventListener("keydown", event => {
     if (event.key === "Enter") staff.confirm.click();
   });
-  staff.confirm.addEventListener("click", () => requestStaffCode("verify"));
+  staff.toggle.addEventListener("click", () => {
+    setBackupMode(!staff.backup);
+    renderStaff();
+    staff.input.focus();
+  });
+  staff.confirm.addEventListener("click", () => requestStaffCode(staff.backup ? "backup" : "verify"));
   staff.resend.addEventListener("click", () => requestStaffCode("send"));
   staff.leave.addEventListener("click", () => leaveStaffStep("signedOut", "ok"));
 }
 
+function setBackupMode(backup) {
+  staff.backup = backup;
+  staff.error = null;
+  staff.input.value = "";
+  staff.input.maxLength = backup ? 11 : 6;
+  staff.input.inputMode = backup ? "text" : "numeric";
+  staff.input.autocomplete = backup ? "off" : "one-time-code";
+  staff.input.autocapitalize = backup ? "characters" : "none";
+  staff.input.spellcheck = false;
+  if (backup) staff.input.removeAttribute("pattern");
+  else staff.input.pattern = "\\d{6}";
+  staff.resend.hidden = backup;
+}
+
 function renderResend() {
   clearTimeout(staff.timer);
+  if (staff.backup) return;
   const seconds = Math.max(0, Math.ceil((staff.resendAt - Date.now()) / 1000));
   const copy = loginCopy(ui.lang, surface());
   const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
@@ -248,9 +272,14 @@ function renderResend() {
 
 function renderStaff() {
   const copy = loginCopy(ui.lang, surface());
-  staff.description.textContent = staff.to ? copy.staffBody.replace("{to}", () => "\u2066" + staff.to + "\u2069") : "";
+  staff.title.textContent = staff.backup ? copy.staffBackupTitle : copy.staffTitle;
+  staff.input.labels[0].textContent = staff.backup ? copy.staffBackupLabel : copy.staffLabel;
+  staff.toggle.textContent = staff.backup ? copy.staffEmailToggle : copy.staffBackupToggle;
+  staff.toggle.disabled = staff.busy;
+  staff.description.textContent = !staff.backup && staff.to ? copy.staffBody.replace("{to}", () => "\u2066" + staff.to + "\u2069") : "";
   staff.input.readOnly = staff.leave.disabled = staff.busy;
-  staff.confirm.disabled = staff.busy || staff.input.value.length !== 6;
+  staff.confirm.disabled = staff.busy || (staff.backup
+    ? staff.input.value.replace(/[ -]/g, "").length !== 10 : staff.input.value.length !== 6);
   staff.confirm.setAttribute("aria-busy", String(staff.busy));
   staff.confirm.querySelector(".planner-login__spinner").hidden = !staff.busy;
   staff.confirm.querySelector(".planner-login__submit-arrow").hidden = staff.busy;
@@ -265,8 +294,7 @@ async function leaveStaffStep(key, tone) {
   staff.busy = false;
   staff.to = "";
   staff.resendAt = 0;
-  staff.error = null;
-  staff.input.value = "";
+  setBackupMode(false);
   staff.panel.hidden = true;
   staff.heading.hidden = elements.loginForm.hidden = elements.authStatus.hidden = false;
   elements.passwordInput.value = "";
@@ -286,7 +314,7 @@ async function requestStaffCode(action) {
   staff.busy = true;
   staff.error = null;
   if (!staff.panel.hidden) renderStaff();
-  const body = action === "verify" ? { action, code: staff.input.value } : { action };
+  const body = action !== "send" ? { action, code: staff.input.value } : { action };
   const { auth } = services;
   const { ok, data } = await staffTwoStep(auth.currentUser, body);
   if (ok && data?.customToken) {
@@ -305,7 +333,7 @@ async function requestStaffCode(action) {
     staff.resendAt = deadline < 1e12 ? deadline * 1000 : deadline || Date.now() + 60000;
   } else {
     const keys = {
-      CODE_WRONG: "staffWrong", CODE_EXPIRED: "staffExpired", RATE_LIMITED: "staffLimited",
+      BACKUP_WRONG: "staffBackupWrong", CODE_WRONG: "staffWrong", CODE_EXPIRED: "staffExpired", RATE_LIMITED: "staffLimited",
       LOCKED: "staffLocked", MAIL_FAILED: "staffMail", NOT_CONFIGURED: "staffUnavailable",
       NETWORK: "staffNetwork",
     };
@@ -318,9 +346,10 @@ async function requestStaffCode(action) {
   staff.heading.hidden = elements.loginForm.hidden = elements.authStatus.hidden = true;
   document.getElementById("resetPanel").hidden = true;
   staff.panel.hidden = false;
-  if (action === "send" || data?.code === "CODE_WRONG" || data?.code === "CODE_EXPIRED") staff.input.value = "";
+  if (action === "send" || data?.code === "BACKUP_WRONG" || data?.code === "CODE_WRONG" || data?.code === "CODE_EXPIRED") staff.input.value = "";
   renderStaff();
-  (staff.error ? staff.status : staff.input).focus();
+  if (data?.code === "MAIL_FAILED") staff.toggle.focus();
+  else (staff.error ? staff.status : staff.input).focus();
 }
 
 function openPasswordSetup(user) {

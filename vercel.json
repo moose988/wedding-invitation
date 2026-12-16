@@ -356,5 +356,10 @@
         }
       ]
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "review/dec-16": false
+    }
+  }
 }

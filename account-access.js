@@ -36,7 +36,7 @@ export async function staffTwoStep(user, body, fetchImpl = fetch) {
 const staffTimers = new WeakMap();
 
 export async function ensureStaffSession(api, auth, user, {
-  now = Date.now, go = url => location.replace(url), setTimer = setTimeout,
+  record, now = Date.now, go = url => location.replace(url), setTimer = setTimeout,
 } = {}) {
   const token = await api.getIdTokenResult(user);
   const nowMs = now();
@@ -48,7 +48,9 @@ export async function ensureStaffSession(api, auth, user, {
 
   // Dashboard event selection and bootstrap can both check the same session.
   clearTimeout(staffTimers.get(auth));
-  if (!staffSessionValid(token, nowMs)) {
+  if (!staffSessionValid(token, nowMs) ||
+      (record !== undefined && (record?.admin2faSid !== token.claims.admin2faSid ||
+        record?.admin2faUntil !== token.claims.admin2faUntil))) {
     await expire();
     return false;
   }
@@ -68,10 +70,15 @@ export async function endStaffSession(user, fetchImpl = fetch, timeoutMs = 3000)
   }
 }
 
-export async function isPlatformAdmin(api, db, uid) {
-  if (!uid) return false;
+export async function platformAdminRecord(api, db, uid) {
+  if (!uid) return null;
   const snapshot = await api.getDoc(api.doc(db, "platformAdmins", uid));
-  return snapshot.exists() && snapshot.data().enabled === true;
+  const record = snapshot.exists() ? snapshot.data() : null;
+  return record?.enabled === true ? record : null;
+}
+
+export async function isPlatformAdmin(api, db, uid) {
+  return Boolean(await platformAdminRecord(api, db, uid));
 }
 
 export function discoveryData(weddingId, wedding) {

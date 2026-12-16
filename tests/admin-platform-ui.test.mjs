@@ -103,7 +103,7 @@ test("clients page: admin guard, route, no-store, every client write uses intege
   assert.ok(vercel.rewrites.some(r => r.source === "/clients" && r.destination === "/clients.html"));
   assert.ok(vercel.headers.some(h => h.source === "/clients" && h.headers.some(x => x.key === "Cache-Control" && /no-store/.test(x.value))));
   const js = await read("clients.js");
-  assert.match(js, /isPlatformAdmin\(api, state\.services\.db, user\.uid\)/);
+  assert.match(js, /const record = await platformAdminRecord\(api, state\.services\.db, user\.uid\);\s*if \(!record\) \{ location\.replace\(CUSTOMER_ADMIN_REDIRECT\); return; \}/);
   const { CUSTOMER_ADMIN_REDIRECT } = await import("../customer-list.js");
   assert.equal(CUSTOMER_ADMIN_REDIRECT, "./customer-events.html?message=admin-only");
   assert.match(js, /location\.replace\(CUSTOMER_ADMIN_REDIRECT\)/);

@@ -1,6 +1,6 @@
 import { CUSTOMER_ADMIN_REDIRECT } from "./customer-list.js";
 import * as api from "./firebase-config.js";
-import { isPlatformAdmin, ensureStaffSession, endStaffSession, assignCustomer } from "./account-access.js";
+import { platformAdminRecord, ensureStaffSession, endStaffSession, assignCustomer } from "./account-access.js";
 import { getEventDisplayTitle } from "./event-utils.js";
 import { adminPost, describeTargetResult } from "./admin-api.js";
 import { skeleton } from "./skeleton.js";
@@ -25,8 +25,9 @@ else {
   api.onAuthStateChanged(state.services.auth, async user => {
     if (!user) { location.replace("./dashboard-login.html?message=session-required"); return; }
     try {
-      if (!await isPlatformAdmin(api, state.services.db, user.uid)) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
-      if (!await ensureStaffSession(api, state.services.auth, user)) return;
+      const record = await platformAdminRecord(api, state.services.db, user.uid);
+      if (!record) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
+      if (!await ensureStaffSession(api, state.services.auth, user, { record })) return;
       $("userEmail").textContent = user.email || "Planner";
       $("loading").hidden = true; $("workspace").hidden = false;
       void mountAdminHealth(state.services.auth);

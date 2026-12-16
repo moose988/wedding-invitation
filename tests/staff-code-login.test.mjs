@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { ensureStaffSession, endStaffSession, staffSessionValid, staffTwoStep } from '../account-access.js';
+import { platformAdminRecord, ensureStaffSession, endStaffSession, staffSessionValid, staffTwoStep } from '../account-access.js';
 import { loginCopy } from '../login-i18n.js';
 
 test('staff sessions need a nonempty sid and integer expiry strictly in the future', () => {
@@ -69,11 +69,28 @@ test('staff copy is complete in both languages without dashes', () => {
   }
 });
 
+test('platformAdminRecord returns only enabled records', async () => {
+  const db = {};
+  for (const data of [null, {}, { enabled: false }, { enabled: true, admin2faSid: 'sid' }]) {
+    const api = {
+      doc: (...args) => args,
+      getDoc: async ref => {
+        assert.deepEqual(ref, [db, 'platformAdmins', 'staff-id']);
+        return { exists: () => data !== null, data: () => data };
+      },
+    };
+    assert.equal(await platformAdminRecord(api, db, 'staff-id'), data?.enabled === true ? data : null);
+  }
+});
+
 test('staff startup checks the cached token and signs out at expiry or immediately if invalid', async () => {
   const auth = {};
   const claims = { admin2faSid: 'sid', admin2faUntil: 10 };
-  for (const [token, nowMs, valid, reject] of [
+  for (const [token, nowMs, valid, reject, options] of [
     [{ claims }, 7501, true, false],
+    [{ claims }, 7501, true, false, { record: { ...claims } }],
+    [{ claims }, 7501, false, false, { record: { ...claims, admin2faSid: 'other' } }],
+    [{ claims }, 7501, false, false, { record: { ...claims, admin2faUntil: 11 } }],
     [{}, 7501, false, false],
     [{ claims }, 10000, false, false],
     [{ claims }, 10001, false, true],
@@ -85,7 +102,7 @@ test('staff startup checks the cached token and signs out at expiry or immediate
       signOut: async target => { events.push(target); if (reject) throw new Error('offline'); },
     };
     assert.equal(await ensureStaffSession(api, auth, user, {
-      now: () => nowMs, go: url => events.push(url),
+      ...options, now: () => nowMs, go: url => events.push(url),
       setTimer: (run, delay) => { timer = { run, delay }; },
     }), valid);
     if (valid) {
@@ -114,7 +131,7 @@ test('staff session expires if token lookup completes after its expiry', async (
 
 test('accessible wedding resolution marks staff login redirect before returning empty', async () => {
   const source = await readFile(new URL('../dashboard.js', import.meta.url), 'utf8');
-  assert.match(source, /if \(!await ensureStaffSession\(accountApi, state\.services\.auth, user\)\) \{\s*state\.redirectingToEvents = true;\s*return "";/);
+  assert.match(source, /if \(!await ensureStaffSession\(accountApi, state\.services\.auth, user, \{ record \}\)\) \{\s*state\.redirectingToEvents = true;\s*return "";/);
 });
 
 test('ending staff access posts the bearer and tolerates offline and stalled requests', { timeout: 1000 }, async () => {
@@ -134,10 +151,19 @@ test('ending staff access posts the bearer and tolerates offline and stalled req
 for (const page of ['partner-applications', 'customers', 'clients', 'weddings', 'dashboard']) {
   test(page + ' checks each admin session and ends it before Firebase sign out', async () => {
     const source = await readFile(new URL('../' + page + '.js', import.meta.url), 'utf8');
-    const checks = source.split(/await isPlatformAdmin\(/).slice(1);
+    const checks = source.split(/const record = await platformAdminRecord\(/).slice(1);
     assert.equal(checks.length, page === 'dashboard' ? 2 : 1);
     for (const check of checks) {
-      assert.ok(/^[^\n]*\n\s*(?:state\.roleResolved = true;\s*)?if .*?!await ensureStaffSession\([^\n]+\)\) (?:return\b|\{\s*state\.redirectingToEvents = true;\s*return\s*"";\s*\})/.test(check));
+      const guard = check.slice(check.indexOf('\n')).trimStart();
+      const session = guard.slice(guard.indexOf('!await ensureStaffSession'));
+      if (page === 'weddings' || (page === 'dashboard' && check.startsWith('accountApi, state.services.db, state.currentUser.uid)'))) {
+        assert.match(guard, /^state\.isAdmin = Boolean\(record\);\s*(?:state\.roleResolved = true;\s*)?if \(state\.isAdmin && !await ensureStaffSession/);
+      } else if (page === 'dashboard') {
+        assert.match(guard, /^if \(record\) \{\s*if \(!await ensureStaffSession/);
+      } else {
+        assert.match(guard, /^if \(!record\) \{ location\.replace\(CUSTOMER_ADMIN_REDIRECT\); return; \}\s*if \(!await ensureStaffSession/);
+      }
+      assert.match(session, /^!await ensureStaffSession\([^\n]+, \{ record \}\)\) (?:return\b|\{\s*state\.redirectingToEvents = true;\s*return\s*"";\s*\})/);
     }
     assert.ok(/await endStaffSession\([^)]+\);\s*await (?:api\.)?signOut\(state\.services\.auth\)/.test(source));
   });

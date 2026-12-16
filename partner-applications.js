@@ -3,7 +3,7 @@
 // sends any other account away before it reads anything.
 import { CUSTOMER_ADMIN_REDIRECT } from "./customer-list.js";
 import * as api from "./firebase-config.js";
-import { isPlatformAdmin, ensureStaffSession, endStaffSession } from "./account-access.js";
+import { platformAdminRecord, ensureStaffSession, endStaffSession } from "./account-access.js";
 import { mountAdminHealth } from "./admin-health.js";
 import { copyWithFallback, runFromEvent, showToast } from "./action-feedback.js";
 import { skeleton } from "./skeleton.js";
@@ -25,8 +25,9 @@ else {
   api.onAuthStateChanged(state.services.auth, async user => {
     if (!user) { location.replace("./dashboard-login.html?message=session-required"); return; }
     try {
-      if (!await isPlatformAdmin(api, state.services.db, user.uid)) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
-      if (!await ensureStaffSession(api, state.services.auth, user)) return;
+      const record = await platformAdminRecord(api, state.services.db, user.uid);
+      if (!record) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
+      if (!await ensureStaffSession(api, state.services.auth, user, { record })) return;
       state.user = user;
       void mountAdminHealth(state.services.auth); $("userEmail").textContent = user.email || "Admin";
       $("loading").hidden = true; $("workspace").hidden = false;

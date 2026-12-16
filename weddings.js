@@ -1,7 +1,7 @@
 import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import { collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs, initFirebase, isFirebaseConfigured, limit, onAuthStateChanged, query, serverTimestamp, setDoc, signOut, startAfter, updateDoc, writeBatch } from "./firebase-config.js";
 import * as accountApi from "./firebase-config.js";
-import { isPlatformAdmin, ensureStaffSession, endStaffSession, redeemCustomerGrants, removeEventCustomerGrants } from "./account-access.js";
+import { platformAdminRecord, ensureStaffSession, endStaffSession, redeemCustomerGrants, removeEventCustomerGrants } from "./account-access.js";
 import { EVENT_CATEGORIES, eventUsesGuestSides, getEventCategory, getEventDisplayTitle, isCelebrationEvent, isGenderRevealEvent } from "./event-utils.js";
 import { eventDateTimeParts, localDateTimeToIso } from "./event-date-time.js";
 import { paginateRows, sortEventsDraftsLast } from "./workspace-pagination.js";
@@ -99,9 +99,10 @@ function init() {
     el.sampleInvitationUrl.value = sampleInvitationUrl();
     updateSamplePanelLabel();
     try {
-      state.isAdmin = await isPlatformAdmin(accountApi, state.services.db, user.uid);
+      const record = await platformAdminRecord(accountApi, state.services.db, user.uid);
+      state.isAdmin = Boolean(record);
       state.roleResolved = true;
-      if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, user)) return;
+      if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, user, { record })) return;
       if (document.body.dataset.accountSurface === "customer") void loadCustomerBuckets(); else void renderLocalBuckets(user.uid, user);
       try { await redeemCustomerGrants(accountApi, state.services.db, user); }
       catch (error) { el.workspaceStatus.textContent = "Your account is signed in. Event linking needs a retry or administrator assistance."; }

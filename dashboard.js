@@ -29,7 +29,7 @@ import { recordCustomerAudit } from "./customer-audit.js";
 import { skeleton } from "./skeleton.js";
 import { confirmAction, copyWithFallback, runAction, runFromEvent, showToast as notify } from "./action-feedback.js";
 import { bindScheduleEditor, scheduleEditorMarkup } from "./schedule-editor.js";
-import { isPlatformAdmin, ensureStaffSession, endStaffSession } from "./account-access.js";
+import { platformAdminRecord, ensureStaffSession, endStaffSession } from "./account-access.js";
 import { persistCanonicalSeatDiff as persistCanonicalSeatDiffWithApi } from "./seating-transactions.js";
 import { createDashboardPersistence } from "./dashboard-persistence.js?v=20261028-invitation-sync-retry-1";
 import { commitBulkGuestRsvp, commitGuestCheckin, commitGuestEdit, guestFormPatch, normalizeDigits, normalizeGuestPhone, parseBulkGuestEntries, saveFailureMessage } from "./guest-edit.js?v=20261018-guest-invitation-regressions-2";
@@ -1662,8 +1662,9 @@ function persistDemoDashboardState() {
 }
 
 async function bootstrapDashboard() {
-  state.isAdmin = await isPlatformAdmin(accountApi, state.services.db, state.currentUser.uid);
-  if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, state.currentUser)) return;
+  const record = await platformAdminRecord(accountApi, state.services.db, state.currentUser.uid);
+  state.isAdmin = Boolean(record);
+  if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, state.currentUser, { record })) return;
   const permissionDoc = await getDoc(
     doc(
       state.services.db,
@@ -9280,8 +9281,9 @@ async function resolveAccessibleWeddingId(user) {
   const rememberedWeddingId = localStorage.getItem(lastWeddingStorageKey);
   // A platform admin needs no membership. Use the remembered event if it still exists,
   // otherwise go to the event list. Never scan events one by one.
-  if (await isPlatformAdmin(accountApi, state.services.db, user.uid)) {
-    if (!await ensureStaffSession(accountApi, state.services.auth, user)) {
+  const record = await platformAdminRecord(accountApi, state.services.db, user.uid);
+  if (record) {
+    if (!await ensureStaffSession(accountApi, state.services.auth, user, { record })) {
       state.redirectingToEvents = true;
       return "";
     }

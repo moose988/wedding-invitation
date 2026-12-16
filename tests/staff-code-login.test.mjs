@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { staffSessionValid, staffTwoStep } from '../account-access.js';
+import { ensureStaffSession, endStaffSession, staffSessionValid, staffTwoStep } from '../account-access.js';
 import { loginCopy } from '../login-i18n.js';
 
 test('staff sessions need a nonempty sid and integer expiry strictly in the future', () => {
@@ -51,7 +51,7 @@ test('the hidden staff panel accepts a six digit one time code', async () => {
 test('staff copy is complete in both languages without dashes', () => {
   for (const lang of ['en', 'ar']) {
     const copy = loginCopy(lang, 'admin');
-    for (const suffix of ['Title', 'Body', 'Label', 'Confirm', 'Resend', 'Countdown', 'Switch', 'Wrong', 'Expired', 'Limited', 'Locked', 'Mail', 'Unavailable', 'Network', 'Reauth']) {
+    for (const suffix of ['Title', 'Body', 'Label', 'Confirm', 'Resend', 'Countdown', 'Switch', 'Wrong', 'Expired', 'Limited', 'Locked', 'Mail', 'Unavailable', 'Network', 'Reauth', 'SessionEnded']) {
       const value = copy['staff' + suffix];
       assert.ok(value?.trim(), lang + suffix);
       assert.doesNotMatch(value, /[-–—]/);
@@ -59,3 +59,77 @@ test('staff copy is complete in both languages without dashes', () => {
     }
   }
 });
+
+test('staff startup checks the cached token and signs out at expiry or immediately if invalid', async () => {
+  const auth = {};
+  const claims = { admin2faSid: 'sid', admin2faUntil: 10 };
+  for (const [token, nowMs, valid, reject] of [
+    [{ claims }, 7501, true, false],
+    [{}, 7501, false, false],
+    [{ claims }, 10000, false, false],
+    [{ claims }, 10001, false, true],
+  ]) {
+    const events = [];
+    let timer;
+    const api = {
+      getIdTokenResult: async (...args) => { events.push(args); return token; },
+      signOut: async target => { events.push(target); if (reject) throw new Error('offline'); },
+    };
+    assert.equal(await ensureStaffSession(api, auth, user, {
+      now: () => nowMs, go: url => events.push(url),
+      setTimer: (run, delay) => { timer = { run, delay }; },
+    }), valid);
+    if (valid) {
+      assert.deepEqual(events, [[user]]);
+      assert.equal(timer.delay, 2499);
+      await timer.run();
+    } else assert.equal(timer, undefined);
+    assert.deepEqual(events, [[user], auth, './dashboard-login.html?message=staff-session']);
+  }
+});
+
+test('staff session expires if token lookup completes after its expiry', async () => {
+  let clock = 9999;
+  const events = [];
+  const api = {
+    getIdTokenResult: async () => { clock = 10000; return { claims: { admin2faSid: 'sid', admin2faUntil: 10 } }; },
+    signOut: async auth => events.push(auth),
+  };
+  assert.equal(await ensureStaffSession(api, {}, user, {
+    now: () => clock,
+    go: url => events.push(url),
+    setTimer: () => assert.fail('expired session must not schedule a timer'),
+  }), false);
+  assert.deepEqual(events, [{}, './dashboard-login.html?message=staff-session']);
+});
+
+test('accessible wedding resolution marks staff login redirect before returning empty', async () => {
+  const source = await readFile(new URL('../dashboard.js', import.meta.url), 'utf8');
+  assert.match(source, /if \(!await ensureStaffSession\(accountApi, state\.services\.auth, user\)\) \{\s*state\.redirectingToEvents = true;\s*return "";/);
+});
+
+test('ending staff access posts the bearer and tolerates offline and stalled requests', { timeout: 1000 }, async () => {
+  let request;
+  await endStaffSession(user, async (url, options) => {
+    request = { url, ...options };
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  assert.equal(request.url, '/api/admin-2fa');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.headers.Authorization, 'Bearer idToken');
+  assert.deepEqual(JSON.parse(request.body), { action: 'end' });
+  await endStaffSession(user, async () => { throw new Error('offline'); });
+  await endStaffSession(user, () => new Promise(() => {}), 10);
+});
+
+for (const page of ['partner-applications', 'customers', 'clients', 'weddings', 'dashboard']) {
+  test(page + ' checks each admin session and ends it before Firebase sign out', async () => {
+    const source = await readFile(new URL('../' + page + '.js', import.meta.url), 'utf8');
+    const checks = source.split(/await isPlatformAdmin\(/).slice(1);
+    assert.equal(checks.length, page === 'dashboard' ? 2 : 1);
+    for (const check of checks) {
+      assert.ok(/^[^\n]*\n\s*(?:state\.roleResolved = true;\s*)?if .*?!await ensureStaffSession\([^\n]+\)\) (?:return\b|\{\s*state\.redirectingToEvents = true;\s*return\s*"";\s*\})/.test(check));
+    }
+    assert.ok(/await endStaffSession\([^)]+\);\s*await (?:api\.)?signOut\(state\.services\.auth\)/.test(source));
+  });
+}

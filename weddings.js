@@ -1,7 +1,7 @@
 import { gateNewPassword } from "./first-password.js?v=20261216-first-password-2";
 import { collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs, initFirebase, isFirebaseConfigured, limit, onAuthStateChanged, query, serverTimestamp, setDoc, signOut, startAfter, updateDoc, writeBatch } from "./firebase-config.js";
 import * as accountApi from "./firebase-config.js";
-import { isPlatformAdmin, redeemCustomerGrants, removeEventCustomerGrants } from "./account-access.js";
+import { isPlatformAdmin, ensureStaffSession, endStaffSession, redeemCustomerGrants, removeEventCustomerGrants } from "./account-access.js";
 import { EVENT_CATEGORIES, eventUsesGuestSides, getEventCategory, getEventDisplayTitle, isCelebrationEvent, isGenderRevealEvent } from "./event-utils.js";
 import { eventDateTimeParts, localDateTimeToIso } from "./event-date-time.js";
 import { paginateRows, sortEventsDraftsLast } from "./workspace-pagination.js";
@@ -37,6 +37,7 @@ function init() {
     state.unsubscribeAuth?.(); state.unsubscribeAccess?.();
     clearTimeout(state.workspaceTimer);
     state.unmountAdminWorkspace?.();
+    if (state.isAdmin) await endStaffSession(state.user);
     await signOut(state.services.auth);
     location.replace(document.body.dataset.accountSurface === "customer" ? "./customer-login.html?message=signed-out" : "./dashboard-login.html?message=signed-out");
   });
@@ -97,10 +98,11 @@ function init() {
     state.user = user;
     el.sampleInvitationUrl.value = sampleInvitationUrl();
     updateSamplePanelLabel();
-    if (document.body.dataset.accountSurface === "customer") void loadCustomerBuckets(); else void renderLocalBuckets(user.uid, user);
     try {
       state.isAdmin = await isPlatformAdmin(accountApi, state.services.db, user.uid);
       state.roleResolved = true;
+      if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, user)) return;
+      if (document.body.dataset.accountSurface === "customer") void loadCustomerBuckets(); else void renderLocalBuckets(user.uid, user);
       try { await redeemCustomerGrants(accountApi, state.services.db, user); }
       catch (error) { el.workspaceStatus.textContent = "Your account is signed in. Event linking needs a retry or administrator assistance."; }
     } catch (error) { showFatal(`Account access could not be loaded (${error.code || "unavailable"}).`); return; }

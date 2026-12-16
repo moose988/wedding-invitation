@@ -1,6 +1,6 @@
 import { CUSTOMER_ADMIN_REDIRECT } from "./customer-list.js";
 import * as api from "./firebase-config.js";
-import { isPlatformAdmin, assignCustomer } from "./account-access.js";
+import { isPlatformAdmin, ensureStaffSession, endStaffSession, assignCustomer } from "./account-access.js";
 import { getEventDisplayTitle } from "./event-utils.js";
 import { adminPost, describeTargetResult } from "./admin-api.js";
 import { skeleton } from "./skeleton.js";
@@ -26,6 +26,7 @@ else {
     if (!user) { location.replace("./dashboard-login.html?message=session-required"); return; }
     try {
       if (!await isPlatformAdmin(api, state.services.db, user.uid)) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
+      if (!await ensureStaffSession(api, state.services.auth, user)) return;
       $("userEmail").textContent = user.email || "Planner";
       $("loading").hidden = true; $("workspace").hidden = false;
       void mountAdminHealth(state.services.auth);
@@ -35,7 +36,13 @@ else {
     } catch (error) { $("loading").textContent = `Workspace could not load: ${errorText(error)}`; $("status").textContent = `Could not load customers: ${errorText(error)}`; }
   });
 }
-$("signOut").onclick = async event => { await runFromEvent(event, async () => { await api.signOut(state.services.auth); location.replace("./dashboard-login.html?message=signed-out"); }, { what: "Signing out", busyLabel: "Signing out…" }); };
+$("signOut").onclick = async event => {
+  await runFromEvent(event, async () => {
+    if (state.user) await endStaffSession(state.user);
+    await api.signOut(state.services.auth);
+    location.replace("./dashboard-login.html?message=signed-out");
+  }, { what: "Signing out", busyLabel: "Signing out…" });
+};
 // The directory is read one page at a time and each customer's events load only when
 // the row is opened, so the page cost does not grow with customers times events.
 const PAGE = 50;

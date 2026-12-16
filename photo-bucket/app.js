@@ -5,6 +5,15 @@ if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.sho
 import { createOwnerAdapter, createGuestAdapter, defaultTransport, online } from './adapters.js';
 import { guestUrl, readGuestUrl, validId, dateLabel, isLoopback, THEMES, themeOf } from './links.js';
 import { LIMITS, validateFile, friendlyError } from './limits.js';
+
+function photoFriendlyError(error) {
+  if (error?.code === "TWO_STEP_REQUIRED") {
+    return document.documentElement.lang.startsWith("ar")
+      ? "انتهت جلسة الموظف. سجّل الدخول مرة أخرى."
+      : "Your staff session ended. Sign in again.";
+  }
+  return friendlyError(error);
+}
 import { uploadQueue, ONLINE_ATTEMPTS, PAUSED_JOB_MESSAGE } from './transport.js';
 import { skeleton } from '../skeleton.js';
 import { confirmAction, copyWithFallback, runFromEvent } from '../action-feedback.js';
@@ -35,7 +44,7 @@ const meta = () => !owner && bucket.guestShowsDetails === false ? '' : `<p class
 const frozenNotice = () => `<div id="frozenNotice" class="pb-notice pb-notice--frozen" role="status" ${bucket.frozen ? '' : 'hidden'}><strong>Everything is paused.</strong> Guests and the customer see a "paused until the event" message, and nothing is running. Your photos are safe. Press "Resume everything" when you are ready.</div>`;
 const notice = () => `<div id="pauseNotice" class="pb-notice" role="status" ${bucket.paused ? '' : 'hidden'}>New photos are paused. ${owner ? 'Resume whenever you are ready.' : 'Your host will welcome more photos soon. Photos you already chose stay on your phone and upload by themselves when uploads resume. You can still edit your saved moments.'}</div>`;
 function message(text, error = false) { const node = $('#message'); if (node) { node.textContent = text; node.classList.toggle('pb-error', error); } }
-function run(work) { return async event => { await runFromEvent(event, () => work(event), { onError: error => message(friendlyError(error), true) }); }; }
+function run(work) { return async event => { await runFromEvent(event, () => work(event), { onError: error => message(photoFriendlyError(error), true) }); }; }
 function listen(selector, type, work) { $(selector)?.addEventListener(type, run(work)); }
 function revokeGallery() { galleryUrls.forEach(url => URL.revokeObjectURL(url)); galleryUrls = []; }
 // The optional uploader name is remembered per bucket on this device. Storage can be blocked; then it just is not remembered.
@@ -93,7 +102,7 @@ async function boot() {
       return;
     }
     if (error?.code === 'STAFF_NO_PHOTOS') return showAdminLocked(true);
-    app.setAttribute('aria-busy', 'false'); app.innerHTML = `${brand(owner)}<div class="pb-state"><strong>This collection could not open</strong><p>${h(friendlyError(error))}</p><button id="reloadButton" type="button">Try again</button></div>`;
+    app.setAttribute('aria-busy', 'false'); app.innerHTML = `${brand(owner)}<div class="pb-state"><strong>This collection could not open</strong><p>${h(photoFriendlyError(error))}</p><button id="reloadButton" type="button">Try again</button></div>`;
     $('#reloadButton').addEventListener('click', () => location.reload());
     // Paused-until-the-event (frozen) collections open by themselves once they resume: re-check every 30 s while visible.
     if (!owner && error?.code === 'BUCKET_FROZEN') setInterval(() => { if (document.visibilityState === 'visible') location.reload(); }, 30000);
@@ -228,7 +237,7 @@ function bindPhones() {
       }).join('') || '<li>No phone has uploaded yet.</li>';
     } catch (error) {
       line.textContent = '';
-      message(friendlyError(error), true);
+      message(photoFriendlyError(error), true);
     } finally {
       controls.forEach(control => { control.disabled = false; });
     }
@@ -317,7 +326,7 @@ async function refreshGallery(quiet = false) {
     if (adminLockedView || disposed || quiet) return;
     const gallery = $('#gallery'), state = $('#galleryState');
     if (gallery && !photos.length) gallery.innerHTML = '';
-    if (state) { state.hidden = false; state.textContent = friendlyError(error); }
+    if (state) { state.hidden = false; state.textContent = photoFriendlyError(error); }
   } finally { refreshing = false; if (pendingRefresh) { pendingRefresh = false; void refreshGallery(); } }
 }
 // Thumbnails: placeholders first, then only photos within 600px of the viewport load, at most 4 at a time.
@@ -390,7 +399,7 @@ async function loadMorePhotos() {
     drawGallery();
     message('More photos loaded.');
   } catch (error) {
-    if (!disposed && !adminLockedView) message(friendlyError(error), true);
+    if (!disposed && !adminLockedView) message(photoFriendlyError(error), true);
   } finally {
     loadingMore = false;
     if (!disposed && !adminLockedView) paintLoadMore();
@@ -496,7 +505,7 @@ function bindCommon() {
     } catch (error) {
       if (adminLockedView || disposed) return;
       const target = $('#deleteError');
-      if (target) target.textContent = friendlyError(error);
+      if (target) target.textContent = photoFriendlyError(error);
       return false;
     } finally { cancelDelete.disabled = false; }
   });
@@ -539,7 +548,7 @@ function bindGuest() {
       if (skipped > 0) errors.push(`Choose up to ${LIMITS.batch} photos at a time. Choose the remaining ${skipped} in a new batch.`);
       for (const file of files.slice(0, LIMITS.batch)) {
         try { const job = await adapter.enqueue(bucket.id, file, bucket.showUploaderNames ? currentName() : ''); queueStates.set(job.id, job); accepted++; renderJobs(); void queue.start(); }
-        catch (error) { const reason = friendlyError(error); refused.set(reason, [...(refused.get(reason) || []), file.name]); }
+        catch (error) { const reason = photoFriendlyError(error); refused.set(reason, [...(refused.get(reason) || []), file.name]); }
       }
       const named = names => names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
       for (const [reason, names] of refused) errors.push(`${reason} (${named(names)})`);
@@ -561,7 +570,7 @@ function bindGuest() {
   listen('#replaceInput', 'change', async event => {
     const file = event.target.files?.[0]; event.target.value = ''; if (!file) return;
     try { validateFile(file); const bitmap = await decode(file); editor.bitmap.close(); editor.bitmap = bitmap; editor.source = file; editor.rotation = 0; resetCrop(); drawEditor(); $('#editError').textContent = ''; }
-    catch (error) { $('#editError').textContent = friendlyError(error); }
+    catch (error) { $('#editError').textContent = photoFriendlyError(error); }
   });
   for (const selector of ['#cropSize', '#cropX', '#cropY']) listen(selector, 'input', drawEditor);
   listen('#saveEdit', 'click', async () => {
@@ -569,7 +578,7 @@ function bindGuest() {
     try {
       const image = await processImage(editor.source, editValues()); await adapter.replace(bucket.id, editor.photo.id, image, editor.photo.revision);
       editor.busy = false; $('#editor').close(); message(online ? 'Your updated photo is saved.' : 'Your updated photo is saved on this device.'); await refreshGallery();
-    } catch (error) { $('#editError').textContent = friendlyError(error); }
+    } catch (error) { $('#editError').textContent = photoFriendlyError(error); }
     finally { if (editor) editor.busy = false; setEditorBusy(false); }
   });
   $('#editor').addEventListener('cancel', event => { if (editor?.busy) event.preventDefault(); });
@@ -789,7 +798,7 @@ function bindOwner() {
             }
           } catch (error) {
             all.hidden = done.size === parts.length;
-            note(`${friendlyError(error)} Parts already downloaded are kept.`);
+            note(`${photoFriendlyError(error)} Parts already downloaded are kept.`);
           } finally {
             controls.forEach(control => { control.disabled = false; });
             zipRunning = false;
@@ -804,8 +813,8 @@ function bindOwner() {
       }
     } catch (error) {
       status.textContent = folder
-        ? `${friendlyError(error)} Photos already saved stay in the folder. Press Download all photos again to continue.`
-        : friendlyError(error);
+        ? `${photoFriendlyError(error)} Photos already saved stay in the folder. Press Download all photos again to continue.`
+        : photoFriendlyError(error);
     } finally {
       zipRunning = false;
       button.disabled = zipRunning || !visiblePhotos().length;
@@ -832,7 +841,7 @@ async function renderPoster() {
   const setPoster = async () => { for (const [value, , cls] of THEMES) $('.pb-poster').classList.toggle(`pb-poster--${cls}`, (posterSelect?.value || themeOf(bucket)) === value); $('#posterQr').replaceChildren(await qrCanvas(guestUrl(bucket))); };
   await setPoster();
   // Admin choices on the card page are saved to the bucket, so a customer who prints gets the same card.
-  const saveCard = async (control, changes, undo, saved) => { control.disabled = true; $('#printPoster').disabled = true; $('#downloadPoster').disabled = true; try { bucket = await adapter.update(bucket.id, { name: bucket.name, date: bucket.date, location: bucket.location, ...changes }); $('#cardMeta').hidden = !bucket.cardShowsDetails; setCompact(); await setPoster(); $('#posterNote').textContent = saved; } catch (error) { undo(); $('#posterNote').textContent = friendlyError(error); } finally { control.disabled = false; $('#printPoster').disabled = false; $('#downloadPoster').disabled = false; } };
+  const saveCard = async (control, changes, undo, saved) => { control.disabled = true; $('#printPoster').disabled = true; $('#downloadPoster').disabled = true; try { bucket = await adapter.update(bucket.id, { name: bucket.name, date: bucket.date, location: bucket.location, ...changes }); $('#cardMeta').hidden = !bucket.cardShowsDetails; setCompact(); await setPoster(); $('#posterNote').textContent = saved; } catch (error) { undo(); $('#posterNote').textContent = photoFriendlyError(error); } finally { control.disabled = false; $('#printPoster').disabled = false; $('#downloadPoster').disabled = false; } };
   posterSelect?.addEventListener('change', () => { const previous = themeOf(bucket); return saveCard(posterSelect, { theme: posterSelect.value }, () => { posterSelect.value = previous; }, 'Theme saved for the card and guest page.'); });
   const posterDetails = $('#posterDetails');
   posterDetails?.addEventListener('change', () => saveCard(posterDetails, { cardShowsDetails: posterDetails.checked }, () => { posterDetails.checked = !posterDetails.checked; }, posterDetails.checked ? 'The card now shows the date and place.' : 'The card now shows the event name only.'));

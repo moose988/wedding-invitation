@@ -1,6 +1,6 @@
 import { CUSTOMER_ADMIN_REDIRECT } from "./customer-list.js";
 import * as api from "./firebase-config.js";
-import { isPlatformAdmin } from "./account-access.js";
+import { isPlatformAdmin, ensureStaffSession, endStaffSession } from "./account-access.js";
 import { getEventDisplayTitle } from "./event-utils.js";
 import { loadAllAdminEvents, truncationNote } from "./admin-events.js";
 import { skeleton } from "./skeleton.js";
@@ -24,13 +24,20 @@ else {
     if (!user) { location.replace("./dashboard-login.html?message=session-required"); return; }
     try {
       if (!await isPlatformAdmin(api, state.services.db, user.uid)) { location.replace(CUSTOMER_ADMIN_REDIRECT); return; }
+      if (!await ensureStaffSession(api, state.services.auth, user)) return;
       state.user = user; void mountAdminHealth(state.services.auth); $("userEmail").textContent = user.email || "Admin";
       $("loading").hidden = true; $("workspace").hidden = false;
       await Promise.all([loadClients(true), loadEvents()]);
     } catch (error) { $("loading").textContent = `Workspace could not load: ${errorText(error)}`; }
   });
 }
-$("signOut").onclick = async event => { await runFromEvent(event, async () => { await api.signOut(state.services.auth); location.replace("./dashboard-login.html?message=signed-out"); }, { what: "Signing out", busyLabel: "Signing out…" }); };
+$("signOut").onclick = async event => {
+  await runFromEvent(event, async () => {
+    if (state.user) await endStaffSession(state.user);
+    await api.signOut(state.services.auth);
+    location.replace("./dashboard-login.html?message=signed-out");
+  }, { what: "Signing out", busyLabel: "Signing out…" });
+};
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
 
 /* ------------------------------------------------------------------ list */

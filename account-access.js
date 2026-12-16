@@ -33,6 +33,41 @@ export async function staffTwoStep(user, body, fetchImpl = fetch) {
   }
 }
 
+const staffTimers = new WeakMap();
+
+export async function ensureStaffSession(api, auth, user, {
+  now = Date.now, go = url => location.replace(url), setTimer = setTimeout,
+} = {}) {
+  const token = await api.getIdTokenResult(user);
+  const nowMs = now();
+  async function expire() {
+    if ("currentUser" in auth && auth.currentUser !== user) return;
+    try { await api.signOut(auth); } catch { /* Still return to login. */ }
+    go("./dashboard-login.html?message=staff-session");
+  }
+
+  // Dashboard event selection and bootstrap can both check the same session.
+  clearTimeout(staffTimers.get(auth));
+  if (!staffSessionValid(token, nowMs)) {
+    await expire();
+    return false;
+  }
+  staffTimers.set(auth, setTimer(expire, token.claims.admin2faUntil * 1000 - nowMs));
+  return true;
+}
+
+export async function endStaffSession(user, fetchImpl = fetch, timeoutMs = 3000) {
+  let timer;
+  try {
+    await Promise.race([
+      staffTwoStep(user, { action: "end" }, fetchImpl),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function isPlatformAdmin(api, db, uid) {
   if (!uid) return false;
   const snapshot = await api.getDoc(api.doc(db, "platformAdmins", uid));

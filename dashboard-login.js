@@ -138,6 +138,7 @@ function init() {
   const statusMessage = {
     "signed-out": ["signedOut", "ok"],
     "session-required": ["sessionRequired", "info"],
+    "staff-session": ["staffSessionEnded", "info"],
     "access-denied": ["accessDenied", "error"],
     "missing-wedding": ["missingWedding", "info"],
     "firebase-not-configured": ["notConfigured", "error"],

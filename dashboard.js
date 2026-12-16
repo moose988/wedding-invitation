@@ -29,7 +29,7 @@ import { recordCustomerAudit } from "./customer-audit.js";
 import { skeleton } from "./skeleton.js";
 import { confirmAction, copyWithFallback, runAction, runFromEvent, showToast as notify } from "./action-feedback.js";
 import { bindScheduleEditor, scheduleEditorMarkup } from "./schedule-editor.js";
-import { isPlatformAdmin } from "./account-access.js";
+import { isPlatformAdmin, ensureStaffSession, endStaffSession } from "./account-access.js";
 import { persistCanonicalSeatDiff as persistCanonicalSeatDiffWithApi } from "./seating-transactions.js";
 import { createDashboardPersistence } from "./dashboard-persistence.js?v=20261028-invitation-sync-retry-1";
 import { commitBulkGuestRsvp, commitGuestCheckin, commitGuestEdit, guestFormPatch, normalizeDigits, normalizeGuestPhone, parseBulkGuestEntries, saveFailureMessage } from "./guest-edit.js?v=20261018-guest-invitation-regressions-2";
@@ -1033,6 +1033,7 @@ function bindEvents() {
       state.signingOut = true;
       disposeDashboardListeners();
       clearInvitationTokenCache();
+      if (state.isAdmin) await endStaffSession(state.currentUser);
       await signOut(state.services.auth);
       window.location.replace(destination);
     }
@@ -1662,6 +1663,7 @@ function persistDemoDashboardState() {
 
 async function bootstrapDashboard() {
   state.isAdmin = await isPlatformAdmin(accountApi, state.services.db, state.currentUser.uid);
+  if (state.isAdmin && !await ensureStaffSession(accountApi, state.services.auth, state.currentUser)) return;
   const permissionDoc = await getDoc(
     doc(
       state.services.db,
@@ -9279,6 +9281,10 @@ async function resolveAccessibleWeddingId(user) {
   // A platform admin needs no membership. Use the remembered event if it still exists,
   // otherwise go to the event list. Never scan events one by one.
   if (await isPlatformAdmin(accountApi, state.services.db, user.uid)) {
+    if (!await ensureStaffSession(accountApi, state.services.auth, user)) {
+      state.redirectingToEvents = true;
+      return "";
+    }
     if (rememberedWeddingId) {
       try { if ((await getDoc(doc(state.services.db, "weddings", rememberedWeddingId))).exists()) return rememberedWeddingId; } catch { /* fall through to the list */ }
     }

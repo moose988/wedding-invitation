@@ -9,7 +9,7 @@ const getSecret = async id => {
 };
 
 test('handler parses caps, scopes writes and logs only summary data', async () => {
-  for (const [cap, expected] of [[undefined, 5000], ['25000', 20000], ['1234', 1234]]) {
+  for (const [cap, expected] of [[undefined, 25000], ['50000', 40000], ['1234', 1234]]) {
     const logs = [], writes = [];
     const handler = createHandler({
       env: { ...env, BACKUP_READ_CAP: cap }, getSecret, putObject: input => writes.push(input),

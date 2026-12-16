@@ -23,14 +23,14 @@ export function createHandler({
     let result;
     try {
       const { BACKUP_BUCKET: Bucket, FIREBASE_PROJECT_ID: projectId, BACKUP_SECRET_ARN: arn } = env;
-      const cap = Number(env.BACKUP_READ_CAP ?? 5000);
+      const cap = Number(env.BACKUP_READ_CAP ?? 25000);
       if (!Bucket || !projectId || !arn || !Number.isSafeInteger(cap) || cap < 1) {
         throw new Error('Invalid configuration');
       }
       const serviceAccount = JSON.parse(await getSecret(arn));
       const storage = { put: (key, Body) => putObject({ Bucket, Key: 'firestore/' + key, Body }) };
       result = await runBackup({
-        fetch, projectId, serviceAccount, storage, runId, now, readCap: Math.min(cap, 20000),
+        fetch, projectId, serviceAccount, storage, runId, now, readCap: Math.min(cap, 40000),
       });
     } catch {
       log({ runId, ok: false, reason: 'BACKUP_FAILED' });

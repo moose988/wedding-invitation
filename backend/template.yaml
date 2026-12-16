@@ -57,7 +57,7 @@ Parameters:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
-  BackupReadCap: { Type: Number, Default: 5000, MinValue: 100, MaxValue: 20000 }
+  BackupReadCap: { Type: Number, Default: 25000, MinValue: 100, MaxValue: 40000 }
   BackupFirebaseProjectId: { Type: String, Default: '' }
 Conditions:
   FirestoreBackupEnabled:
@@ -566,7 +566,7 @@ Resources:
         BeforeQuotaReset:
           Type: ScheduleV2
           Properties:
-            ScheduleExpression: 'cron(40 23 * * ? *)'
+            ScheduleExpression: 'cron(55 23 * * ? *)'
             ScheduleExpressionTimezone: 'America/Los_Angeles'
             State: 'DISABLED'
             RetryPolicy: { MaximumRetryAttempts: 0 }

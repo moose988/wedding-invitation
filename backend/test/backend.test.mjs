@@ -1526,7 +1526,7 @@ test('Firestore backup is opt-in, unscheduled and private', () => {
   assert.deepEqual(fn.Events.BeforeQuotaReset, {
     Type: 'ScheduleV2',
     Properties: {
-      ScheduleExpression: 'cron(40 23 * * ? *)',
+      ScheduleExpression: 'cron(55 23 * * ? *)',
       ScheduleExpressionTimezone: 'America/Los_Angeles',
       State: 'DISABLED',
       RetryPolicy: { MaximumRetryAttempts: 0 },

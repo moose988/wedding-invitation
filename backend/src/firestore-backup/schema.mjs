@@ -143,6 +143,10 @@ export function sanitizeDocument(pattern, id, data, dropped = []) {
     }
     if (schema === true) {
       if (['string', 'number', 'boolean'].includes(typeof value)) return value;
+      if (typeof value === 'object' && Object.hasOwn(value, '$double') &&
+          Reflect.ownKeys(value).length === 1 && ['NaN', 'Infinity', '-Infinity'].includes(value.$double)) {
+        return { $double: value.$double };
+      }
       if (typeof value?.toMillis === 'function') {
         const millis = value.toMillis();
         if (Number.isFinite(millis)) return { $ts: millis };

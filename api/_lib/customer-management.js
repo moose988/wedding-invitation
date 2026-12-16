@@ -1,3 +1,5 @@
+import { AdminError, requireAdmin } from './admin-common.js';
+
 export class CustomerError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -10,11 +12,15 @@ export async function setMustChangePassword(auth, uid, on) {
 }
 
 export async function manageCustomer({ auth, db, token, action, userId, password }) {
-  if (!token) throw new CustomerError(401, 'Sign in is required.');
   let caller;
-  try { caller = await auth.verifyIdToken(token, true); } catch { throw new CustomerError(401, 'Your session has expired. Sign in again.'); }
-  const admin = await db.doc(`platformAdmins/${caller.uid}`).get();
-  if (!admin.exists || admin.data().enabled !== true) throw new CustomerError(403, 'Administrator access is required.');
+  try {
+    caller = await requireAdmin(auth, db, token);
+  } catch (error) {
+    if (!(error instanceof AdminError)) throw error;
+    const failure = new CustomerError(error.status, error.message);
+    if (error.code === 'TWO_STEP_REQUIRED') failure.code = error.code;
+    throw failure;
+  }
   if (!['password', 'delete', 'require-password-change'].includes(action) || typeof userId !== 'string' || !userId || userId.includes('/') || userId.length > 128 || userId === caller.uid) throw new CustomerError(400, 'Invalid customer request.');
   if (action === 'password' && (typeof password !== 'string' || password.length < 6 || password.length > 128)) throw new CustomerError(400, 'Use a password between 6 and 128 characters.');
   const [directory, targetAdmin, memberships, access] = await Promise.all([

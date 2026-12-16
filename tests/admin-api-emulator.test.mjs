@@ -97,7 +97,9 @@ before(async () => {
   db = getAdminFirestore(adminApp);
   const admin = await newUser('admin');
   adminUid = admin.uid;
-  await db.doc(`platformAdmins/${adminUid}`).set({ enabled: true });
+  const session = { admin2faSid: crypto.randomUUID(), admin2faUntil: Math.floor(Date.now() / 1000) + 3600 };
+  await db.doc(`platformAdmins/${adminUid}`).set({ enabled: true, ...session });
+  await auth.setCustomUserClaims(adminUid, session);
   adminToken = (await signIn(admin.email, PASSWORD)).token;
   const customer = await newUser('plain');
   customerToken = (await signIn(customer.email, PASSWORD)).token;

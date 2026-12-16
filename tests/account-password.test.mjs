@@ -7,6 +7,7 @@ import handler from '../api/account-password.js';
 function fixture() {
   const calls = [];
   const decoded = { uid: 'customer', auth_time: 1000, mustChangePassword: true };
+  const session = { admin2faSid: 'test-session', admin2faUntil: Math.floor(Date.now() / 1000) + 3600 };
   const paths = new Set(['customerDirectory/customer', 'platformAdmins/admin']);
   const email = 'customer@example.test';
   const auth = {
@@ -22,12 +23,12 @@ function fixture() {
   };
   const empty = { async get() { return { docs: [] }; } };
   const db = {
-    doc: path => ({ get: async () => ({ exists: paths.has(path), data: () => ({ enabled: true, email }) }) }),
+    doc: path => ({ get: async () => ({ exists: paths.has(path), data: () => ({ enabled: true, email, ...(path === 'platformAdmins/admin' ? session : {}) }) }) }),
     collectionGroup: () => ({ where: () => empty }),
     collection: () => empty,
   };
   const input = { auth, db, token: 'valid', password: 'x'.repeat(8), now: 1000000 };
-  return { calls, decoded, paths, input };
+  return { calls, decoded, paths, input, session };
 }
 
 for (const [name, change, status, code] of [
@@ -82,8 +83,8 @@ test('non admin cannot require a password change', async () => {
 
 for (const action of ['require-password-change', 'password']) {
   test(action + ' merges the claim before any password reset', async () => {
-    const { calls, input, decoded } = fixture();
-    decoded.uid = 'admin';
+    const { calls, input, decoded, session } = fixture();
+    Object.assign(decoded, session, { uid: 'admin' });
     await manageCustomer({ ...input, action, userId: 'customer' });
     const expected = action === 'password' ? [['update', 'customer', { password: input.password }], ['revoke', 'customer']] : [];
     expected.unshift(['claims', 'customer', { seatingEditor: true, mustChangePassword: true }]);

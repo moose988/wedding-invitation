@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithCustomToken, signOut } from 'firebase/auth';
 import * as firestore from 'firebase/firestore';
 import { createRequire } from 'node:module';
 import { manageCustomer } from '../api/_lib/customer-management.js';
@@ -25,6 +25,10 @@ test('customer creation, assignment, password change and deletion in local emula
   const email = `test-${Date.now()}@example.test`;
   try {
     await signInWithEmailAndPassword(adminAuth, 'admin@example.test', 'emulator-only');
+    const adminUid = adminAuth.currentUser.uid;
+    const session = { admin2faSid: crypto.randomUUID(), admin2faUntil: Math.floor(Date.now() / 1000) + 3600 };
+    await server.db.doc(`platformAdmins/${adminUid}`).update(session);
+    await signInWithCustomToken(adminAuth, await server.auth.createCustomToken(adminUid, session));
     const user = (await createUserWithEmailAndPassword(customerAuth, email, 'initial-password')).user;
     const weddingRef = firestore.doc(db, 'weddings/luxury-wedding-demo');
     const event = (await firestore.getDoc(weddingRef)).data();

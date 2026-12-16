@@ -1,16 +1,24 @@
+import { sessionValid } from './admin-session.js';
+
 export class AdminError extends Error {
   constructor(status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
 }
 
-// Same check as customer-management.js: a revocation-checked ID token plus
-// an enabled platformAdmins document.
-export async function requireAdmin(auth, db, token) {
+export async function requireAdminIdentity(auth, db, token) {
   if (!token) throw new AdminError(401, 'UNAUTHENTICATED', 'Sign in is required.');
   let caller;
   try { caller = await auth.verifyIdToken(token, true); } catch { throw new AdminError(401, 'UNAUTHENTICATED', 'Your session has expired. Sign in again.'); }
   const admin = await db.doc(`platformAdmins/${caller.uid}`).get();
   if (!admin.exists || admin.data().enabled !== true) throw new AdminError(403, 'ADMIN_ONLY', 'Administrator access is required.');
-  return { uid: caller.uid, email: caller.email || '' };
+  return { uid: caller.uid, email: caller.email || '', decoded: caller, admin: admin.data() };
+}
+
+export async function requireAdmin(auth, db, token) {
+  const { uid, email, decoded, admin } = await requireAdminIdentity(auth, db, token);
+  if (!sessionValid(decoded, admin, Math.floor(Date.now() / 1000))) {
+    throw new AdminError(401, 'TWO_STEP_REQUIRED', 'Enter the code we email you to continue.');
+  }
+  return { uid, email };
 }
 
 export class BucketError extends Error {

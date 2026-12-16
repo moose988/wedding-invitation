@@ -2,6 +2,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { customerMembership, discoveryData, grantIdFor } from '../../account-access.js';
 import { AdminError, BucketError, requireAdmin } from './admin-common.js';
 import { isExpiredDemo } from './demo-rules.js';
+import { createAdminMailer } from './admin-mail.js';
 
 const MAX_TARGETS = 50;
 const POOL = 5;
@@ -59,10 +60,55 @@ async function unlinkEvent(db, target, user) {
   });
 }
 
-async function applyBucket(db, bucketClient, target, action, user) {
+const logMailFailure = () => console.error('OWNER_ADDED_MAIL_FAILED');
+
+async function notifyOwners({ auth, db, env, makeMailer }, album, previous, user) {
+  // The admin view hides the lock email, so the code setter may also receive the AWS alert.
+  const staff = new Set((env.ADMIN_UIDS || '').split(/[,\s]+/));
+  const candidates = [...previous].filter(uid => uid !== user.uid && album.owners.includes(uid) && !staff.has(uid));
+  const admins = await Promise.all(candidates.map(uid => db.doc(`platformAdmins/${uid}`).get()));
+  const ids = candidates.filter((uid, i) => !admins[i].exists || admins[i].data().enabled !== true);
+  if (!ids.length) return;
+
+  const send = makeMailer({
+    region: 'eu-north-1', from: 'no-reply@qdsystems.ae',
+    accessKeyId: env.ADMIN_SES_ACCESS_KEY_ID, secretAccessKey: env.ADMIN_SES_SECRET_ACCESS_KEY
+  });
+  const subject = 'A new owner was added to your album. تمت إضافة مالك جديد إلى ألبومك.';
+  const text = `A new owner was added to your album ${album.name}. They can now see the photos. If you did not expect this, reply to this email or contact QD Events.
+
+تمت إضافة مالك جديد إلى ألبومك ${album.name}. يمكنه الآن رؤية الصور. إذا لم تكن تتوقع ذلك، فرد على هذا البريد الإلكتروني أو تواصل مع QD Events.`;
+  const seen = new Set([user.email]);
+  for (let i = 0; i < ids.length; i += 100) {
+    const { users } = await auth.getUsers(ids.slice(i, i + 100).map(uid => ({ uid })));
+    await Promise.all(users.map(async ({ uid, email }) => {
+      const to = email?.trim().toLowerCase();
+      if (!to || !ids.includes(uid) || seen.has(to)) return;
+      seen.add(to);
+      try { await send({ to, subject, text }); } catch { logMailFailure(); }
+    }));
+  }
+}
+
+async function applyBucket(context, target, action, user) {
+  const { db, bucketClient, env } = context;
   if (!bucketClient) return fail(target, 'BUCKET_API_UNCONFIGURED', 'The photo bucket service is not configured.', true);
   if (action === 'unlink') { await bucketClient.removeOwner(target.id, user.uid); return done(target, 'unlinked'); }
-  await bucketClient.addOwner(target.id, user.uid);
+  // The idempotent POST can return the same view on a repeat link.
+  let previous;
+  if (env.ADMIN_SES_ACCESS_KEY_ID && env.ADMIN_SES_SECRET_ACCESS_KEY) {
+    try {
+      const { owners } = await bucketClient.getBucket(target.id);
+      if (!owners.includes(user.uid)) previous = new Set(owners);
+    } catch { logMailFailure(); }
+  }
+  const result = await bucketClient.addOwner(target.id, user.uid);
+  if (previous?.size && result?.added !== false) {
+    try {
+      const album = Array.isArray(result?.owners) && result.name ? result : await bucketClient.getBucket(target.id);
+      if (album.owners.includes(user.uid)) await notifyOwners(context, album, previous, user);
+    } catch { logMailFailure(); }
+  }
   // Only an aid for finding the uid, so it does not turn a successful link into a failure.
   const warning = await db.doc(`customerDirectory/${user.uid}`)
     .set({ userId: user.uid, email: user.email, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
@@ -70,7 +116,8 @@ async function applyBucket(db, bucketClient, target, action, user) {
   return done(target, 'linked', warning ? { warning } : {});
 }
 
-export async function manageCustomerAccess({ auth, db, token, action, userId, targets, bucketClient = null, budgetMs = 8000 }) {
+export async function manageCustomerAccess({ auth, db, token, action, userId, targets, bucketClient = null, budgetMs = 8000,
+  env = process.env, makeMailer = createAdminMailer }) {
   await requireAdmin(auth, db, token);
   if (action !== 'link' && action !== 'unlink') throw new AdminError(400, 'INVALID_ACTION', 'Choose link or unlink.');
   if (!validEventId(userId)) throw new AdminError(400, 'INVALID_USER', 'Invalid customer.');
@@ -97,7 +144,7 @@ export async function manageCustomerAccess({ auth, db, token, action, userId, ta
       const target = list[index];
       if (Date.now() - startedAt >= budgetMs) { results[index] = fail(target, 'NOT_ATTEMPTED', 'Not attempted. Retry this event.', true); continue; }
       try {
-        if (target.kind === 'bucket') results[index] = await applyBucket(db, bucketClient, target, action, user);
+        if (target.kind === 'bucket') results[index] = await applyBucket({ auth, db, bucketClient, env, makeMailer }, target, action, user);
         else results[index] = await (action === 'link' ? linkEvent : unlinkEvent)(db, target, user);
       } catch (error) {
         results[index] = error instanceof BucketError

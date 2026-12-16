@@ -51,6 +51,7 @@ export function createBucketClient({ baseUrl, getToken, fetchImpl = fetch, timeo
   const segment = encodeURIComponent;
   return {
     createDemo: ({ name, date, location, owners, expiresInHours }) => call('POST', '/owner/create', { name, date, location, demo: true, owners, expiresInHours }),
+    getBucket: id => call('GET', `/b/${segment(id)}`),
     addOwner: (id, uid) => call('POST', `/b/${segment(id)}/owners`, { uid }),
     removeOwner: (id, uid) => call('DELETE', `/b/${segment(id)}/owners/${segment(uid)}`),
     deleteBucket: (id) => call('DELETE', `/b/${segment(id)}?confirm=${segment(id)}`),
